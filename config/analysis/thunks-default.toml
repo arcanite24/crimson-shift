@@ -1,0 +1,2 @@
+# Auto-discovered non-.pdata function-pointer & vtable thunks for FM4 default.xex (TU4).
+# Populated via tools/find_missing_thunks.py during Wave 0 bring-up.

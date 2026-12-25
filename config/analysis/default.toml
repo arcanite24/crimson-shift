@@ -1,0 +1,15 @@
+# Forza Motorsport 4 (USA + Title Update v4) analysis configuration.
+# ShiftGlue ForzaTech performance flags enabled from Day 0; CRT setjmp/longjmp,
+# [rexcrt] fibers, host_overridden_functions, and [[midasm_hook]]s are populated
+# in Wave 0 from verified Ghidra (fm4.gpr) + patched default.xex evidence only.
+
+cr_as_local = true
+ctr_as_local = true
+xer_as_local = true
+interior_resume = false
+direct_calls_bypass_thunk = true
+fold_rodata_loads = true
+host_local_register_saves = true
+host_local_lr = true
+
+host_overridden_functions = []

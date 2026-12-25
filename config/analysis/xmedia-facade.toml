@@ -1,0 +1,6 @@
+# XMediaFacade_default.xex (FM4 TU4) analysis overrides.
+cr_as_local = true
+ctr_as_local = true
+xer_as_local = true
+direct_calls_bypass_thunk = true
+fold_rodata_loads = true

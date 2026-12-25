@@ -1,0 +1,18 @@
+# Game data never enters the repository
+*.iso
+*.xex
+*.xexp
+*.god
+*.stfs
+*.fxobj
+game/
+dump/
+generated/
+user/
+
+# Build output and local scratch
+out/
+build/
+.local/
+__pycache__/
+*.pyc

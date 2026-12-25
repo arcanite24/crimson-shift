@@ -1,0 +1,28 @@
+# Crimson Shift codegen manifest: Forza Motorsport 4 (USA disc, media 26FF1101)
+# with Title Update v4 (tu00000008_00000000) applied while loading.
+# tools/crimson_setup.py puts the disc executables beside their .xexp patches in
+# .local/game/codegen, and the generator runs with --xex_apply_patches=true.
+# Game inputs and translated output stay in the ignored .local folder.
+
+[project]
+name = "crimson_shift"
+sdk_version = "0.10.0"
+game_root = ".local/game/codegen"
+
+[entrypoint]
+file_path = ".local/game/codegen/default.xex"
+out_directory_path = ".local/generated/default"
+includes = ["config/analysis/default.toml", "config/analysis/thunks-default.toml"]
+
+# FM4 TU v4 patches both Kinect/Media side-loaded facades (loaded via XexLoadImage).
+[[modules]]
+guest_path = "XMediaFacade_default.xex"
+file_path = ".local/game/codegen/XMediaFacade_default.xex"
+out_directory_path = ".local/generated/xmedia"
+includes = ["config/analysis/xmedia-facade.toml", "config/analysis/thunks-xmedia.toml"]
+
+[[modules]]
+guest_path = "SpeechFacade_default.xex"
+file_path = ".local/game/codegen/SpeechFacade_default.xex"
+out_directory_path = ".local/generated/speech"
+includes = ["config/analysis/speech-facade.toml", "config/analysis/thunks-speech.toml"]
