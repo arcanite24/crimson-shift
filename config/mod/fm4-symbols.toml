@@ -14,6 +14,15 @@ tu4_default_xexp_sha256 = "05cf18162d6f3607e92317a313baeaf6b88ec816de28241c9a22f
 tu4_xmedia_xexp_sha256 = "a60903988f8af491201839b26720de5fe6456e5f15e1bd6def2cd8ad245f2808"
 tu4_speech_xexp_sha256 = "a7e54b22ef8ae26a04db65bc20d50df38e58b0f95f6f32c3b7dd970784a041b1"
 tu4_disc2_xexp_sha256 = "0662307f0f8256d78083e943374747cd59f6b06a6b02933b3c90c816383ab15d"
+disc1_default_xex_size = 15155200
+disc1_default_xex_sha256 = "3618e85af83e972ddcc1b0d0dd808e78e29ab4ab3890a15b31c210a6a3e93e09"
+disc1_xmedia_xex_size = 2662400
+disc1_xmedia_xex_sha256 = "560bb53fc9a335399e82ba92121410e6781841cbabe3e9dfbf0de43dde7258e9"
+disc1_speech_xex_size = 2138112
+disc1_speech_xex_sha256 = "b8a5e5137bb18ec42c7e0e2fe5b3e5e760e11e0b0d5ddf0098186995aa7c0f5e"
+disc2_media_id = "0x0F5C87F9"
+disc2_default_xex_size = 4530176
+disc2_default_xex_sha256 = "313d11190fc1505b251a303f368fcda11c0fa7cc5dbefddbdbf7f2b5ce278ad0"
 ghidra_project = "%LOCALAPPDATA%/PinyonRE/ghidra-fm4/fm4.gpr"
 
 [formats]

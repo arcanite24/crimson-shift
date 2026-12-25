@@ -1,1 +1,235 @@
 # Auto-discovered non-.pdata thunks for FM4 SpeechFacade_default.xex (TU4).
+
+# Direct tail-branch target verified in speech_tu4.bin:
+#   0x890E2C98 (0x18 B): argument-forwarding thunk ending in b 0x890A62F8
+[functions."890E2C98"]
+size = 0x18
+
+# Auto-discovered non-.pdata function-pointer/vtable thunks (tools/find_missing_thunks.py)
+[functions."890B2B50"]
+size = 0x08
+
+[functions."890B2B58"]
+size = 0x08
+
+[functions."890B2B68"]
+size = 0x08
+
+[functions."890B2B70"]
+size = 0x08
+
+[functions."890B2B80"]
+size = 0x08
+
+[functions."890B2B88"]
+size = 0x08
+
+[functions."890B2B90"]
+size = 0x08
+
+[functions."890B2B98"]
+size = 0x08
+
+[functions."890B2BA8"]
+size = 0x08
+
+[functions."890B2BB8"]
+size = 0x08
+
+[functions."890B2BC0"]
+size = 0x08
+
+[functions."890B3D38"]
+size = 0x08
+
+[functions."890B3D40"]
+size = 0x08
+
+[functions."890B3D48"]
+size = 0x08
+
+[functions."890B7A00"]
+size = 0x08
+
+[functions."890B7A08"]
+size = 0x08
+
+[functions."890B7A10"]
+size = 0x08
+
+[functions."890B8540"]
+size = 0x08
+
+[functions."890B8548"]
+size = 0x08
+
+[functions."890B8550"]
+size = 0x08
+
+[functions."890B8558"]
+size = 0x08
+
+[functions."890BA630"]
+size = 0x08
+
+[functions."890BA658"]
+size = 0x08
+
+[functions."890BA660"]
+size = 0x08
+
+[functions."890BAAB8"]
+size = 0x08
+
+[functions."890BABF0"]
+size = 0x10
+
+[functions."890BBBB8"]
+size = 0x08
+
+[functions."890BBBC0"]
+size = 0x08
+
+[functions."890BBBC8"]
+size = 0x08
+
+[functions."890BBBD0"]
+size = 0x08
+
+[functions."890BBBD8"]
+size = 0x08
+
+[functions."890BBBE0"]
+size = 0x08
+
+[functions."890BBBF0"]
+size = 0x08
+
+[functions."890BBC00"]
+size = 0x08
+
+[functions."890BC098"]
+size = 0x08
+
+[functions."890BC0A0"]
+size = 0x08
+
+[functions."890BC0A8"]
+size = 0x08
+
+[functions."890BC0B0"]
+size = 0x08
+
+[functions."890BC0B8"]
+size = 0x08
+
+[functions."890C26F8"]
+size = 0x08
+
+[functions."890C5620"]
+size = 0x18
+
+[functions."890C5638"]
+size = 0x18
+
+[functions."890C5650"]
+size = 0x30
+
+[functions."890E32A0"]
+size = 0x08
+
+[functions."890E32A8"]
+size = 0x08
+
+[functions."890E32B0"]
+size = 0x08
+
+[functions."890E32B8"]
+size = 0x08
+
+[functions."890E32C0"]
+size = 0x08
+
+[functions."890E32C8"]
+size = 0x08
+
+[functions."890E32D0"]
+size = 0x08
+
+[functions."890E33A0"]
+size = 0x08
+
+[functions."890E33A8"]
+size = 0x08
+
+[functions."890E33B0"]
+size = 0x08
+
+[functions."890E33B8"]
+size = 0x08
+
+[functions."890E33C0"]
+size = 0x08
+
+[functions."890E33C8"]
+size = 0x08
+
+[functions."890F8008"]
+size = 0x0C
+
+[functions."89124870"]
+size = 0x4C
+
+[functions."8912A7D8"]
+size = 0x08
+
+[functions."8912A7E0"]
+size = 0x08
+
+[functions."8912A7F0"]
+size = 0x08
+
+[functions."8912A808"]
+size = 0x08
+
+[functions."8912A818"]
+size = 0x08
+
+[functions."8912A828"]
+size = 0x08
+
+[functions."8912A830"]
+size = 0x08
+
+[functions."8912A838"]
+size = 0x08
+
+[functions."8912A840"]
+size = 0x08
+
+[functions."8912A9F0"]
+size = 0x08
+
+[functions."8912B788"]
+size = 0x08
+
+[functions."8917A2A0"]
+size = 0x0C
+
+[functions."8919DF38"]
+size = 0x18
+
+[functions."8919DF50"]
+size = 0x18
+
+[functions."8919DF68"]
+size = 0x0C
+
+[functions."891A32E0"]
+size = 0x10
+
+[functions."891A4218"]
+size = 0x0C
+
+[functions."891D4D9C"]
+size = 0x68

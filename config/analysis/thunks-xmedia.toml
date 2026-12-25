@@ -1,1 +1,61 @@
 # Auto-discovered non-.pdata thunks for FM4 XMediaFacade_default.xex (TU4).
+
+# Direct tail-branch target verified in xmedia_tu4.bin:
+#   0x88055B60 (0x10 B): vtable slot 0x48 tail-call thunk (lwz/lwz/mtctr/bctr)
+[functions."88055B60"]
+size = 0x10
+
+# Auto-discovered non-.pdata function-pointer/vtable thunks (tools/find_missing_thunks.py)
+[functions."8805B708"]
+size = 0x0C
+
+[functions."88065478"]
+size = 0x08
+
+[functions."880676F8"]
+size = 0x18
+
+[functions."88067710"]
+size = 0x08
+
+[functions."88067730"]
+size = 0x08
+
+[functions."880678B0"]
+size = 0x20
+
+[functions."880678D0"]
+size = 0x20
+
+[functions."880678F0"]
+size = 0x20
+
+[functions."88067910"]
+size = 0x20
+
+[functions."88067930"]
+size = 0x20
+
+[functions."88067950"]
+size = 0x20
+
+[functions."88067970"]
+size = 0x20
+
+[functions."88067990"]
+size = 0x20
+
+[functions."880679B0"]
+size = 0x20
+
+[functions."880679D0"]
+size = 0x20
+
+[functions."88069250"]
+size = 0x10
+
+[functions."880CD530"]
+size = 0x08
+
+[functions."88244AC0"]
+size = 0x0C
