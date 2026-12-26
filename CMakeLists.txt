@@ -69,6 +69,38 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
 
     set(CRIMSON_SHIFT_SOURCES
         src/main.cpp
+        src/diagnostics.cpp
+        src/crash_dump.cpp
+        src/utility_drive.cpp
+        src/disc2_content.cpp
+        src/lzx.cpp
+        src/pad_script.cpp
+        src/fm4_render_test.cpp
+        src/ring_wait.cpp
+        src/config/host_config.cpp
+        src/guest_native/guest_native.cpp
+        src/guest_native/crt_math.cpp
+        src/guest_native/lzx_decoder.cpp
+        src/guest_native/fmod_output.cpp
+        src/guest_native/fmod_dsp.cpp
+        src/guest_native/audio_update.cpp
+        src/guest_native/voice_chat.cpp
+        src/guest_native/ui_update.cpp
+        src/guest_native/scene_cull.cpp
+        src/native_renderer/guest_output_renderer.cpp
+        src/native_renderer/shader_capture.cpp
+        src/native_renderer/forzatech_bridge/forzatech_bridge.cpp
+        src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
+        src/native_audio/forzatech_audio_bridge.cpp
+        src/ui/settings_menu.cpp
+        src/ui/hostui/bitmap_font.cpp
+        src/ui/hostui/fh1_archive.cpp
+        src/ui/hostui/glyph_atlas.cpp
+        src/ui/hostui/host_ui.cpp
+        src/ui/hostui/menu.cpp
+        src/ui/hostui/pad_glyphs.cpp
+        src/ui/hostui/vector_font.cpp
+        src/ui/hostui/xds_texture.cpp
     )
 
     if(WIN32)
@@ -90,6 +122,9 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
     endif()
 
     rexglue_setup_target(crimson_shift GPU_PLUGINS fh1)
+    if(WIN32)
+        target_link_libraries(crimson_shift PRIVATE dbghelp)
+    endif()
 
     if(CRIMSON_SHIFT_HAS_FORZATECH_RENDER)
         target_include_directories(crimson_shift PRIVATE

@@ -1,7 +1,11 @@
 # Forza Motorsport 4 (USA + Title Update v4) analysis configuration.
 # ShiftGlue ForzaTech performance flags enabled from Day 0; CRT setjmp/longjmp,
-# [rexcrt] fibers, host_overridden_functions, and [[midasm_hook]]s are populated
-# in Wave 0 from verified Ghidra (fm4.gpr) + patched default.xex evidence only.
+# [rexcrt] fibers, host_overridden_functions, and non-.pdata fiber boundaries
+# verified in TU v4 default_tu4.bin via Ghidra fm4.gpr (.local/re/wave0_symbols_and_census.md).
+
+# Microsoft CRT non-local jump pair (verified in default_tu4.bin)
+setjmp_address = 0x82768B30
+longjmp_address = 0x82768700
 
 cr_as_local = true
 ctr_as_local = true
@@ -12,4 +16,21 @@ fold_rodata_loads = true
 host_local_register_saves = true
 host_local_lr = true
 
-host_overridden_functions = []
+# Verified FM4 TU4 host overrides:
+#   0x826EDE50: D3D ring-space wait poll (src/ring_wait.cpp)
+host_overridden_functions = [0x826EDE50]
+
+# XAPI fibers, served by ShiftGlue SDK [rexcrt] (verified in default_tu4.bin)
+[rexcrt]
+ConvertThreadToFiber = 0x82C829F0
+ConvertFiberToThread = 0x82C82A80
+CreateFiber = 0x82C82AD0
+DeleteFiber = 0x82C82BB0
+SwitchToFiber = 0x82C82C10
+
+# Non-.pdata fiber trampoline & register-swap boundaries required for SwitchToFiber
+[functions."82C85370"]
+size = 0x10
+
+[functions."82C85380"]
+size = 0x40C

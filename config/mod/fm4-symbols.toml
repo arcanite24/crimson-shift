@@ -39,5 +39,29 @@ xds_version = 3
 zip_compression_method = 21 # Xbox 360 XMem LZX
 
 [symbols]
-# Populated strictly during Wave 0..5 from verified TU4 Ghidra + runtime traces.
-# Format per entry: address = "0x82XXXXXX", confidence = "confirmed", source = "..."
+# Verified Wave 0A/0B TU v4 symbols from fm4.gpr (default_tu4.bin) + RE-06 transfer
+crt_setjmp = { address = "0x82768B30", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+crt_longjmp = { address = "0x82768700", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+fiber_convert_thread_to_fiber = { address = "0x82C829F0", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+fiber_convert_fiber_to_thread = { address = "0x82C82A80", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+fiber_create = { address = "0x82C82AD0", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+fiber_delete = { address = "0x82C82BB0", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+fiber_switch = { address = "0x82C82C10", confidence = "confirmed", source = "fm4.gpr + default_tu4.bin" }
+fiber_start_trampoline = { address = "0x82C85370", confidence = "confirmed", source = "fm4.gpr + default_tu4.bin" }
+fiber_register_swap = { address = "0x82C85380", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+d3d_vdswap_return = { address = "0x8237F924", confidence = "confirmed", source = "fm4.gpr" }
+d3d_ring_space_poll = { address = "0x826EDE50", confidence = "confirmed", source = "fm4.gpr" }
+d3d_set_viewport = { address = "0x822FE568", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+d3d_set_vs_const_f = { address = "0x823164E0", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+d3d_set_ps_const_f = { address = "0x823329C0", confidence = "confirmed", source = "fm4.gpr + RE-06" }
+sim_outer_step = { address = "0x824107E8", confidence = "confirmed", source = "fm4.gpr" }
+sim_race_tick_active = { address = "0x826E2B20", confidence = "confirmed", source = "fm4.gpr" }
+sim_race_tick_prerace = { address = "0x826E3498", confidence = "confirmed", source = "fm4.gpr" }
+pose_ring_singleton = { address = "0x82DC3804", confidence = "confirmed", source = "fm4.gpr" }
+pose_ring_commit_sim_step = { address = "0x8238E900", confidence = "confirmed", source = "fm4.gpr" }
+ui4_singleton = { address = "0x82DC380C", confidence = "confirmed", source = "fm4.gpr" }
+ui4_get_active_screen = { address = "0x82986840", confidence = "confirmed", source = "fm4.gpr" }
+ui4_get_root_active_screen = { address = "0x82986868", confidence = "confirmed", source = "fm4.gpr" }
+ui4_get_leaf_active_screen = { address = "0x829868C0", confidence = "confirmed", source = "fm4.gpr" }
+hud_scene_ps_bloom_tonemap = { hash = "E97AA211B556A9B3", confidence = "confirmed", source = "default_tu4.bin FXL XXH3_64bits" }
+hud_scene_ps_bloom_tonemap_vignette = { hash = "9CDA139F232A8A73", confidence = "confirmed", source = "default_tu4.bin FXL XXH3_64bits" }

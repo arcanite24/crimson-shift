@@ -21,3 +21,10 @@ The native Vulkan renderer (`shift_forzatech_render.dll`) and audio engine
 (`shift_forzatech_audio.dll`) are optionally loaded from a sibling
 `shift-engine` build tree and retain their own licenses and third-party
 notices.
+
+Selected host utilities in `src/` (`utility_drive.cpp`, `lzx.cpp`,
+`disc2_content.cpp`) incorporate clean-room adaptations of MIT-licensed
+Xbox 360 utility-drive mounting, XMem LZX method-21 decompression, and
+DLC database-patch unpacking helpers originally shared with Cobalt Shift,
+Lavender Shift, Pinyon Shift, and `forza3-recomp` / `FM3-ReGPU` (MIT /
+BSD 3-Clause). Zero GPL-3.0 or proprietary third-party code is used.
