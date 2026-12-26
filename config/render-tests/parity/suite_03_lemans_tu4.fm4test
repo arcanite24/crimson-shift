@@ -1,0 +1,75 @@
+crimson-shift-fm4-render-test-v1
+# clock-hz 60
+# Suite 03: Le Mans Circuit de la Sarthe (TU v4 .pvspatch + patch_bin.zip + Multi-TOD)
+input 0 0000 0 0 0 0 0 0
+wait 10 10000 screen 120_P_PRE_SPLASH
+input 60 1000 0 0 0 0 0 0
+input 70 0000 0 0 0 0 0 0
+# 3x RIGHT -> FREE PLAY -> A -> QUICK RACE -> A
+input 380 0008 0 0 0 0 0 0
+input 386 0000 0 0 0 0 0 0
+input 440 0008 0 0 0 0 0 0
+input 446 0000 0 0 0 0 0 0
+input 500 0008 0 0 0 0 0 0
+input 506 0000 0 0 0 0 0 0
+input 560 1000 0 0 0 0 0 0
+input 568 0000 0 0 0 0 0 0
+input 800 1000 0 0 0 0 0 0
+input 808 0000 0 0 0 0 0 0
+wait 840 3000 screen 115_C_BUY_MFRSELECT
+# 4x RB + 2x RIGHT -> Ferrari
+input 1020 0200 0 0 0 0 0 0
+input 1026 0000 0 0 0 0 0 0
+input 1050 0200 0 0 0 0 0 0
+input 1056 0000 0 0 0 0 0 0
+input 1080 0200 0 0 0 0 0 0
+input 1086 0000 0 0 0 0 0 0
+input 1110 0200 0 0 0 0 0 0
+input 1116 0000 0 0 0 0 0 0
+input 1150 0008 0 0 0 0 0 0
+input 1156 0000 0 0 0 0 0 0
+input 1180 0008 0 0 0 0 0 0
+input 1186 0000 0 0 0 0 0 0
+input 1240 1000 0 0 0 0 0 0
+input 1248 0000 0 0 0 0 0 0
+wait 1280 3000 screen 108_C_BUY_CARSELECT
+input 1480 1000 0 0 0 0 0 0
+input 1488 0000 0 0 0 0 0 0
+wait 1520 3000 screen 114_C_BUY_BUYCAR_COLOR
+input 1700 1000 0 0 0 0 0 0
+input 1708 0000 0 0 0 0 0 0
+input 1920 1000 0 0 0 0 0 0
+input 1928 0000 0 0 0 0 0 0
+wait 1960 3000 screen 122_F_TRK_LOCSELECT
+# 2x RB + 1x LEFT -> Le Mans Circuit de la Sarthe!
+input 2100 0200 0 0 0 0 0 0
+input 2106 0000 0 0 0 0 0 0
+input 2140 0200 0 0 0 0 0 0
+input 2146 0000 0 0 0 0 0 0
+input 2180 0004 0 0 0 0 0 0
+input 2186 0000 0 0 0 0 0 0
+capture 2240 01_lemans_loc_select
+input 2260 1000 0 0 0 0 0 0
+input 2268 0000 0 0 0 0 0 0
+wait 2300 3000 screen 123_F_TRK_TRACKSELECT
+# Select 2nd ribbon (1x RIGHT) for Dusk/Alternate TOD variant on Le Mans!
+input 2440 0008 0 0 0 0 0 0
+input 2446 0000 0 0 0 0 0 0
+capture 2500 02_lemans_ribbon_select
+input 2540 1000 0 0 0 0 0 0
+input 2548 0000 0 0 0 0 0 0
+wait 2580 12000 screen 4_C_INI_PRERACE
+input 2740 1000 0 0 0 0 0 0
+input 2748 0000 0 0 0 0 0 0
+wait 2780 6000 screen 947_HUD
+input 2840 0000 0 185 0 0 0 0
+cvar 3500 fh1_frame_dump_frame -1
+capture 3560 03_lemans_cockpit
+input 3600 0020 0 185 0 0 0 0
+input 3608 0000 0 185 0 0 0 0
+input 3660 0020 0 185 0 0 0 0
+input 3668 0000 0 185 0 0 0 0
+input 3720 0020 0 185 0 0 0 0
+input 3728 0000 0 185 0 0 0 0
+capture 3860 04_lemans_chase
+stop 3940

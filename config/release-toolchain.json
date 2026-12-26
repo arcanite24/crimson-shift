@@ -76,7 +76,7 @@
   },
   "rexglue": {
     "repository": "https://github.com/arcanite24/shiftglue-sdk",
-    "revision": "df9f445a1dda2fb4619a243dc6b3b2fdd772655a",
+    "revision": "414c1f375b4e33ef0d2745dadade5533a1aeb12b",
     "submodule_path": "thirdparty/shiftglue-sdk",
     "fallback_path": ".local/rexglue"
   }

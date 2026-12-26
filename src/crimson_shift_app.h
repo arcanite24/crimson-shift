@@ -43,6 +43,7 @@
 #include "pad_script.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/settings_menu.h"
+#include "ui4_screen_logger.h"
 #include "utility_drive.h"
 
 REXCVAR_DECLARE(std::string, gpu_backend);
@@ -135,6 +136,13 @@ class CrimsonShiftApp : public rex::ReXApp {
              std::pair{"gpu_record_thread", "false"},
              std::pair{"spirv_implicit_lod_2d", "true"},
              std::pair{"spirv_fast_pixel_math", "true"},
+             std::pair{"fh1_untile_predicated_tiling", "true"},
+             std::pair{"fh1_readback_resolve_sizes", "32x512,608x288,288x160"},
+             std::pair{"fh1_readback_resolve_quiet_frames", "600"},
+             std::pair{"fh1_readback_enclosing_sizes", "2048x2048,1024x1024"},
+             std::pair{"fh1_hud_pass", "fm3"},
+             std::pair{"fh1_hud_scene_pixel_shader", "E97AA211B556A9B3"},
+             std::pair{"swap_post_effect_scene_only", "false"},
              std::pair{"pinyon_shift_fh1_source_presentation", "true"},
              std::pair{"host_present_fps_limit", "0"},
          }) {
@@ -191,6 +199,7 @@ class CrimsonShiftApp : public rex::ReXApp {
       }
     }
     if (runtime() && runtime()->memory()) {
+      crimson::ui4::SetGuestMemoryBase(runtime()->memory()->virtual_membase());
       crimson::guest_native::CheckAllGuestCode(runtime()->memory()->virtual_membase());
     }
   }
@@ -237,6 +246,7 @@ class CrimsonShiftApp : public rex::ReXApp {
   }
 
   void OnShutdown() override {
+    crimson::ui4::SetGuestMemoryBase(nullptr);
     crimson::fm4_render_test::Stop();
     crimson::guest_native::RecordSummary();
     crimson::native_audio::forzatech_audio_bridge::Uninstall();

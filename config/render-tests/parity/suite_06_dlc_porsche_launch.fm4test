@@ -1,0 +1,103 @@
+crimson-shift-fm4-render-test-v1
+# clock-hz 60
+# Suite 06: Porsche Expansion DLC car on Launch Track Pack (Benchmark High Speed Ring / PhysicsTrack)
+input 0 0000 0 0 0 0 0 0
+wait 10 10000 screen 120_P_PRE_SPLASH
+input 60 1000 0 0 0 0 0 0
+input 70 0000 0 0 0 0 0 0
+# 3x RIGHT -> FREE PLAY -> A -> HOT LAP (2x RIGHT -> A)
+input 380 0008 0 0 0 0 0 0
+input 386 0000 0 0 0 0 0 0
+input 440 0008 0 0 0 0 0 0
+input 446 0000 0 0 0 0 0 0
+input 500 0008 0 0 0 0 0 0
+input 506 0000 0 0 0 0 0 0
+input 560 1000 0 0 0 0 0 0
+input 568 0000 0 0 0 0 0 0
+input 780 0008 0 0 0 0 0 0
+input 786 0000 0 0 0 0 0 0
+input 830 0008 0 0 0 0 0 0
+input 836 0000 0 0 0 0 0 0
+input 880 1000 0 0 0 0 0 0
+input 888 0000 0 0 0 0 0 0
+wait 920 3000 screen 115_C_BUY_MFRSELECT
+# 13x RB + 2x LEFT -> Porsche (Porsche Expansion DLC!)
+input 1100 0200 0 0 0 0 0 0
+input 1106 0000 0 0 0 0 0 0
+input 1130 0200 0 0 0 0 0 0
+input 1136 0000 0 0 0 0 0 0
+input 1160 0200 0 0 0 0 0 0
+input 1166 0000 0 0 0 0 0 0
+input 1190 0200 0 0 0 0 0 0
+input 1196 0000 0 0 0 0 0 0
+input 1220 0200 0 0 0 0 0 0
+input 1226 0000 0 0 0 0 0 0
+input 1250 0200 0 0 0 0 0 0
+input 1256 0000 0 0 0 0 0 0
+input 1280 0200 0 0 0 0 0 0
+input 1286 0000 0 0 0 0 0 0
+input 1310 0200 0 0 0 0 0 0
+input 1316 0000 0 0 0 0 0 0
+input 1340 0200 0 0 0 0 0 0
+input 1346 0000 0 0 0 0 0 0
+input 1370 0200 0 0 0 0 0 0
+input 1376 0000 0 0 0 0 0 0
+input 1400 0200 0 0 0 0 0 0
+input 1406 0000 0 0 0 0 0 0
+input 1430 0200 0 0 0 0 0 0
+input 1436 0000 0 0 0 0 0 0
+input 1460 0200 0 0 0 0 0 0
+input 1466 0000 0 0 0 0 0 0
+input 1500 0004 0 0 0 0 0 0
+input 1506 0000 0 0 0 0 0 0
+input 1530 0004 0 0 0 0 0 0
+input 1536 0000 0 0 0 0 0 0
+capture 1580 01_porsche_mfr_dlc
+input 1600 1000 0 0 0 0 0 0
+input 1608 0000 0 0 0 0 0 0
+wait 1640 3000 screen 108_C_BUY_CARSELECT
+capture 1820 02_porsche_car_select
+input 1860 1000 0 0 0 0 0 0
+input 1868 0000 0 0 0 0 0 0
+wait 1900 3000 screen 114_C_BUY_BUYCAR_COLOR
+input 2080 1000 0 0 0 0 0 0
+input 2088 0000 0 0 0 0 0 0
+input 2300 1000 0 0 0 0 0 0
+input 2308 0000 0 0 0 0 0 0
+wait 2340 3000 screen 122_F_TRK_LOCSELECT
+# 5x RB + 2x LEFT -> Benchmark High Speed Ring (Launch Track Pack DLC PhysicsTrack!)
+input 2480 0200 0 0 0 0 0 0
+input 2486 0000 0 0 0 0 0 0
+input 2520 0200 0 0 0 0 0 0
+input 2526 0000 0 0 0 0 0 0
+input 2560 0200 0 0 0 0 0 0
+input 2566 0000 0 0 0 0 0 0
+input 2600 0200 0 0 0 0 0 0
+input 2606 0000 0 0 0 0 0 0
+input 2640 0200 0 0 0 0 0 0
+input 2646 0000 0 0 0 0 0 0
+input 2680 0004 0 0 0 0 0 0
+input 2686 0000 0 0 0 0 0 0
+input 2710 0004 0 0 0 0 0 0
+input 2716 0000 0 0 0 0 0 0
+capture 2760 03_benchmark_dlc_select
+input 2780 1000 0 0 0 0 0 0
+input 2788 0000 0 0 0 0 0 0
+wait 2820 3000 screen 123_F_TRK_TRACKSELECT
+input 2980 1000 0 0 0 0 0 0
+input 2988 0000 0 0 0 0 0 0
+wait 3020 12000 screen 4_C_INI_PRERACE
+input 3180 1000 0 0 0 0 0 0
+input 3188 0000 0 0 0 0 0 0
+wait 3220 6000 screen 947_HUD
+input 3280 0000 0 185 0 0 0 0
+cvar 3900 fh1_frame_dump_frame -1
+capture 3960 04_porsche_benchmark_cockpit
+input 4000 0020 0 185 0 0 0 0
+input 4008 0000 0 185 0 0 0 0
+input 4060 0020 0 185 0 0 0 0
+input 4068 0000 0 185 0 0 0 0
+input 4120 0020 0 185 0 0 0 0
+input 4128 0000 0 185 0 0 0 0
+capture 4260 05_porsche_benchmark_chase
+stop 4340

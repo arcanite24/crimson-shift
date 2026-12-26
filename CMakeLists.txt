@@ -76,6 +76,7 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
         src/lzx.cpp
         src/pad_script.cpp
         src/fm4_render_test.cpp
+        src/ui4_screen_logger.cpp
         src/ring_wait.cpp
         src/config/host_config.cpp
         src/guest_native/guest_native.cpp

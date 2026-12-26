@@ -1,0 +1,33 @@
+crimson-shift-fm4-render-test-v1
+# clock-hz 60
+# Suite 04: Homespace (102_H_CAR_HOME) + Autovista (075_SHOWROOM_HOMESPACE *_SLOD articulation & signed-RT HDR)
+input 0 0000 0 0 0 0 0 0
+wait 10 10000 screen 120_P_PRE_SPLASH
+input 60 1000 0 0 0 0 0 0
+input 70 0000 0 0 0 0 0 0
+# Enter PLAY CAREER (102_H_CAR_HOME outdoor Homespace)
+input 380 1000 0 0 0 0 0 0
+input 388 0000 0 0 0 0 0 0
+wait 400 6000 screen 102_H_CAR_HOME
+capture 660 01_homespace_alpine
+# Return to Main Menu (B) -> 2x RIGHT -> AUTOVISTA (075_SHOWROOM_HOMESPACE)
+input 700 2000 0 0 0 0 0 0
+input 708 0000 0 0 0 0 0 0
+input 1020 0008 0 0 0 0 0 0
+input 1026 0000 0 0 0 0 0 0
+input 1080 0008 0 0 0 0 0 0
+input 1086 0000 0 0 0 0 0 0
+input 1140 1000 0 0 0 0 0 0
+input 1148 0000 0 0 0 0 0 0
+wait 1180 6000 screen 075_SHOWROOM_HOMESPACE
+# Capture Ferrari 458 *_SLOD front in Top Gear Studio + .fh1frame dump!
+cvar 1660 fh1_frame_dump_frame -1
+capture 1720 02_autovista_studio_front
+# Walk around SLOD car to rear hotspot and interact (A)
+input 1760 0000 0 0 18000 0 0 0
+capture 2160 03_autovista_rear_orbit
+input 2200 0000 0 0 0 0 0 0
+input 2240 1000 0 0 0 0 0 0
+input 2250 0000 0 0 0 0 0 0
+capture 2500 04_autovista_interact
+stop 2580

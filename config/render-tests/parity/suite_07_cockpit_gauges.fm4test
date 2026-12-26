@@ -1,0 +1,73 @@
+crimson-shift-fm4-render-test-v1
+# clock-hz 60
+# Suite 07: Cockpit + per-car dash_*.bgf digital gauges (512x288) + rearview mirror RTT (384x128) + Hockenheim Sunrise TOD
+input 0 0000 0 0 0 0 0 0
+wait 10 10000 screen 120_P_PRE_SPLASH
+input 60 1000 0 0 0 0 0 0
+input 70 0000 0 0 0 0 0 0
+# 3x RIGHT -> FREE PLAY -> A -> HOT LAP (2x RIGHT -> A)
+input 380 0008 0 0 0 0 0 0
+input 386 0000 0 0 0 0 0 0
+input 440 0008 0 0 0 0 0 0
+input 446 0000 0 0 0 0 0 0
+input 500 0008 0 0 0 0 0 0
+input 506 0000 0 0 0 0 0 0
+input 560 1000 0 0 0 0 0 0
+input 568 0000 0 0 0 0 0 0
+input 780 0008 0 0 0 0 0 0
+input 786 0000 0 0 0 0 0 0
+input 830 0008 0 0 0 0 0 0
+input 836 0000 0 0 0 0 0 0
+input 880 1000 0 0 0 0 0 0
+input 888 0000 0 0 0 0 0 0
+wait 920 3000 screen 115_C_BUY_MFRSELECT
+# 4x RB + 2x RIGHT -> Ferrari (rich digitalgauge/dash_*.bgf)
+input 1100 0200 0 0 0 0 0 0
+input 1106 0000 0 0 0 0 0 0
+input 1130 0200 0 0 0 0 0 0
+input 1136 0000 0 0 0 0 0 0
+input 1160 0200 0 0 0 0 0 0
+input 1166 0000 0 0 0 0 0 0
+input 1190 0200 0 0 0 0 0 0
+input 1196 0000 0 0 0 0 0 0
+input 1230 0008 0 0 0 0 0 0
+input 1236 0000 0 0 0 0 0 0
+input 1260 0008 0 0 0 0 0 0
+input 1266 0000 0 0 0 0 0 0
+input 1320 1000 0 0 0 0 0 0
+input 1328 0000 0 0 0 0 0 0
+wait 1360 3000 screen 108_C_BUY_CARSELECT
+input 1560 1000 0 0 0 0 0 0
+input 1568 0000 0 0 0 0 0 0
+wait 1600 3000 screen 114_C_BUY_BUYCAR_COLOR
+input 1780 1000 0 0 0 0 0 0
+input 1788 0000 0 0 0 0 0 0
+input 2000 1000 0 0 0 0 0 0
+input 2008 0000 0 0 0 0 0 0
+wait 2040 3000 screen 122_F_TRK_LOCSELECT
+# 4x RIGHT -> Hockenheimring -> ribbon 1x RIGHT -> Full Circuit (Sunrise)
+input 2200 0008 0 0 0 0 0 0
+input 2206 0000 0 0 0 0 0 0
+input 2240 0008 0 0 0 0 0 0
+input 2246 0000 0 0 0 0 0 0
+input 2280 0008 0 0 0 0 0 0
+input 2286 0000 0 0 0 0 0 0
+input 2320 0008 0 0 0 0 0 0
+input 2326 0000 0 0 0 0 0 0
+input 2380 1000 0 0 0 0 0 0
+input 2388 0000 0 0 0 0 0 0
+wait 2420 3000 screen 123_F_TRK_TRACKSELECT
+input 2560 0008 0 0 0 0 0 0
+input 2566 0000 0 0 0 0 0 0
+input 2640 1000 0 0 0 0 0 0
+input 2648 0000 0 0 0 0 0 0
+wait 2680 12000 screen 4_C_INI_PRERACE
+input 2840 1000 0 0 0 0 0 0
+input 2848 0000 0 0 0 0 0 0
+wait 2880 6000 screen 947_HUD
+capture 3100 01_cockpit_idle_gauge
+input 3140 0000 0 210 0 0 0 0
+cvar 3600 fh1_frame_dump_frame -1
+capture 3660 02_cockpit_accel_gauge
+capture 4100 03_cockpit_highspeed_mirror
+stop 4180

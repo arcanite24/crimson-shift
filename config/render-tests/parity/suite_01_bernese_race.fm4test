@@ -1,0 +1,71 @@
+crimson-shift-fm4-render-test-v1
+# clock-hz 60
+# Suite 01: Bernese Alps 12-car race (Multi-TOD snow/alps, Ferrari, chase/hood/cockpit/mirror + Pause)
+input 0 0000 0 0 0 0 0 0
+wait 10 10000 screen 120_P_PRE_SPLASH
+input 60 1000 0 0 0 0 0 0
+input 70 0000 0 0 0 0 0 0
+# 3x RIGHT -> FREE PLAY -> A -> QUICK RACE -> A
+input 380 0008 0 0 0 0 0 0
+input 386 0000 0 0 0 0 0 0
+input 440 0008 0 0 0 0 0 0
+input 446 0000 0 0 0 0 0 0
+input 500 0008 0 0 0 0 0 0
+input 506 0000 0 0 0 0 0 0
+input 560 1000 0 0 0 0 0 0
+input 568 0000 0 0 0 0 0 0
+input 800 1000 0 0 0 0 0 0
+input 808 0000 0 0 0 0 0 0
+wait 840 3000 screen 115_C_BUY_MFRSELECT
+# 4x RB + 2x RIGHT -> Ferrari
+input 1020 0200 0 0 0 0 0 0
+input 1026 0000 0 0 0 0 0 0
+input 1050 0200 0 0 0 0 0 0
+input 1056 0000 0 0 0 0 0 0
+input 1080 0200 0 0 0 0 0 0
+input 1086 0000 0 0 0 0 0 0
+input 1110 0200 0 0 0 0 0 0
+input 1116 0000 0 0 0 0 0 0
+input 1150 0008 0 0 0 0 0 0
+input 1156 0000 0 0 0 0 0 0
+input 1180 0008 0 0 0 0 0 0
+input 1186 0000 0 0 0 0 0 0
+input 1240 1000 0 0 0 0 0 0
+input 1248 0000 0 0 0 0 0 0
+wait 1280 3000 screen 108_C_BUY_CARSELECT
+input 1480 1000 0 0 0 0 0 0
+input 1488 0000 0 0 0 0 0 0
+wait 1520 3000 screen 114_C_BUY_BUYCAR_COLOR
+input 1700 1000 0 0 0 0 0 0
+input 1708 0000 0 0 0 0 0 0
+# Assists -> A -> 122_F_TRK_LOCSELECT (0 = Bernese Alps)
+input 1920 1000 0 0 0 0 0 0
+input 1928 0000 0 0 0 0 0 0
+wait 1960 3000 screen 122_F_TRK_LOCSELECT
+input 2120 1000 0 0 0 0 0 0
+input 2128 0000 0 0 0 0 0 0
+wait 2160 3000 screen 123_F_TRK_TRACKSELECT
+input 2320 1000 0 0 0 0 0 0
+input 2328 0000 0 0 0 0 0 0
+wait 2360 12000 screen 4_C_INI_PRERACE
+input 2520 1000 0 0 0 0 0 0
+input 2528 0000 0 0 0 0 0 0
+wait 2560 6000 screen 947_HUD
+# Drive 12-car Bernese Alps race (cockpit -> hood -> chase -> Pause)
+capture 2760 01_grid_start
+input 2800 0000 0 180 0 0 0 0
+cvar 3400 fh1_frame_dump_frame -1
+capture 3460 02_cockpit_driving
+input 3500 0020 0 180 0 0 0 0
+input 3508 0000 0 180 0 0 0 0
+capture 3620 03_hood_cam
+input 3660 0020 0 180 0 0 0 0
+input 3668 0000 0 180 0 0 0 0
+input 3720 0020 0 180 0 0 0 0
+input 3728 0000 0 180 0 0 0 0
+capture 3860 04_chase_cam
+input 3900 0010 0 0 0 0 0 0
+input 3908 0000 0 0 0 0 0 0
+wait 3940 3000 screen 925_PAUSE_MENU
+capture 4060 05_pause_menu
+stop 4120

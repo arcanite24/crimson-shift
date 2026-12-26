@@ -1,0 +1,112 @@
+crimson-shift-fm4-render-test-v1
+# clock-hz 60
+# Suite 02: Top Gear Test Track Car Bowling (pins/cones/smashables + explicit end-of-event crash guard)
+input 0 0000 0 0 0 0 0 0
+wait 10 10000 screen 120_P_PRE_SPLASH
+input 60 1000 0 0 0 0 0 0
+input 70 0000 0 0 0 0 0 0
+# Enter PLAY CAREER -> GO RACE -> EVENT LIST (242_C_CAL_GRID)
+input 380 1000 0 0 0 0 0 0
+input 388 0000 0 0 0 0 0 0
+wait 400 6000 screen 102_H_CAR_HOME
+input 660 1000 0 0 0 0 0 0
+input 668 0000 0 0 0 0 0 0
+input 740 0002 0 0 0 0 0 0
+input 746 0000 0 0 0 0 0 0
+input 800 1000 0 0 0 0 0 0
+input 808 0000 0 0 0 0 0 0
+wait 830 3000 screen 242_C_CAL_GRID
+# 22x RIGHT -> Class F TopGear Challenge (Top Gear Car Bowling)
+input 900 0008 0 0 0 0 0 0
+input 905 0000 0 0 0 0 0 0
+input 920 0008 0 0 0 0 0 0
+input 925 0000 0 0 0 0 0 0
+input 940 0008 0 0 0 0 0 0
+input 945 0000 0 0 0 0 0 0
+input 960 0008 0 0 0 0 0 0
+input 965 0000 0 0 0 0 0 0
+input 980 0008 0 0 0 0 0 0
+input 985 0000 0 0 0 0 0 0
+input 1000 0008 0 0 0 0 0 0
+input 1005 0000 0 0 0 0 0 0
+input 1020 0008 0 0 0 0 0 0
+input 1025 0000 0 0 0 0 0 0
+input 1040 0008 0 0 0 0 0 0
+input 1045 0000 0 0 0 0 0 0
+input 1060 0008 0 0 0 0 0 0
+input 1065 0000 0 0 0 0 0 0
+input 1080 0008 0 0 0 0 0 0
+input 1085 0000 0 0 0 0 0 0
+input 1100 0008 0 0 0 0 0 0
+input 1105 0000 0 0 0 0 0 0
+input 1120 0008 0 0 0 0 0 0
+input 1125 0000 0 0 0 0 0 0
+input 1140 0008 0 0 0 0 0 0
+input 1145 0000 0 0 0 0 0 0
+input 1160 0008 0 0 0 0 0 0
+input 1165 0000 0 0 0 0 0 0
+input 1180 0008 0 0 0 0 0 0
+input 1185 0000 0 0 0 0 0 0
+input 1200 0008 0 0 0 0 0 0
+input 1205 0000 0 0 0 0 0 0
+input 1220 0008 0 0 0 0 0 0
+input 1225 0000 0 0 0 0 0 0
+input 1240 0008 0 0 0 0 0 0
+input 1245 0000 0 0 0 0 0 0
+input 1260 0008 0 0 0 0 0 0
+input 1265 0000 0 0 0 0 0 0
+input 1280 0008 0 0 0 0 0 0
+input 1285 0000 0 0 0 0 0 0
+input 1300 0008 0 0 0 0 0 0
+input 1305 0000 0 0 0 0 0 0
+input 1320 0008 0 0 0 0 0 0
+input 1325 0000 0 0 0 0 0 0
+input 1380 1000 0 0 0 0 0 0
+input 1388 0000 0 0 0 0 0 0
+wait 1420 3000 screen 123_F_TRK_TRACKSELECT
+input 1560 1000 0 0 0 0 0 0
+input 1568 0000 0 0 0 0 0 0
+wait 1600 12000 screen 4_C_INI_PRERACE
+capture 1740 01_prerace_747
+input 1780 1000 0 0 0 0 0 0
+input 1788 0000 0 0 0 0 0 0
+wait 1820 6000 screen 947_HUD
+input 1860 0000 0 185 0 0 0 0
+capture 2500 02_bowling_cockpit
+cvar 2800 fh1_frame_dump_frame -1
+capture 2860 03_bowling_pins_cockpit
+input 2900 0020 0 185 0 0 0 0
+input 2908 0000 0 185 0 0 0 0
+capture 3100 04_bowling_pins_hood
+capture 4500 05_bowling_scoring
+# Pause -> 8x DPAD_DOWN (clamps on QUIT RACE) -> A -> confirm -> verify clean 6_C_INI_UNLOADING -> 123_F_TRK_TRACKSELECT teardown (0 crashes/hangs)
+input 4600 0010 0 0 0 0 0 0
+input 4608 0000 0 0 0 0 0 0
+wait 4640 3000 screen 925_PAUSE_MENU
+input 4720 0002 0 0 0 0 0 0
+input 4725 0000 0 0 0 0 0 0
+input 4740 0002 0 0 0 0 0 0
+input 4745 0000 0 0 0 0 0 0
+input 4760 0002 0 0 0 0 0 0
+input 4765 0000 0 0 0 0 0 0
+input 4780 0002 0 0 0 0 0 0
+input 4785 0000 0 0 0 0 0 0
+input 4800 0002 0 0 0 0 0 0
+input 4805 0000 0 0 0 0 0 0
+input 4820 0002 0 0 0 0 0 0
+input 4825 0000 0 0 0 0 0 0
+input 4840 0002 0 0 0 0 0 0
+input 4845 0000 0 0 0 0 0 0
+input 4860 0002 0 0 0 0 0 0
+input 4865 0000 0 0 0 0 0 0
+input 4920 1000 0 0 0 0 0 0
+input 4928 0000 0 0 0 0 0 0
+input 5040 1000 0 0 0 0 0 0
+input 5048 0000 0 0 0 0 0 0
+wait 5080 3000 screen 924_POST_RACE
+capture 5220 06_post_event_complete
+input 5300 1000 0 0 0 0 0 0
+input 5308 0000 0 0 0 0 0 0
+wait 5340 6000 screen 123_F_TRK_TRACKSELECT
+capture 5460 07_post_event_clean_exit
+stop 5520

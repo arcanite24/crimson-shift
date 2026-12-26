@@ -1,0 +1,65 @@
+crimson-shift-fm4-render-test-v1
+# clock-hz 60
+# Suite 08: 947_HUD, Hot Lap split timer, Telemetry overlay (DPAD_DOWN), Rewind (Y), Pause (925_PAUSE_MENU)
+input 0 0000 0 0 0 0 0 0
+wait 10 10000 screen 120_P_PRE_SPLASH
+input 60 1000 0 0 0 0 0 0
+input 70 0000 0 0 0 0 0 0
+# 3x RIGHT -> FREE PLAY -> A -> HOT LAP (2x RIGHT -> A) -> Abarth -> Bernese Alps
+input 380 0008 0 0 0 0 0 0
+input 386 0000 0 0 0 0 0 0
+input 440 0008 0 0 0 0 0 0
+input 446 0000 0 0 0 0 0 0
+input 500 0008 0 0 0 0 0 0
+input 506 0000 0 0 0 0 0 0
+input 560 1000 0 0 0 0 0 0
+input 568 0000 0 0 0 0 0 0
+input 780 0008 0 0 0 0 0 0
+input 786 0000 0 0 0 0 0 0
+input 830 0008 0 0 0 0 0 0
+input 836 0000 0 0 0 0 0 0
+input 880 1000 0 0 0 0 0 0
+input 888 0000 0 0 0 0 0 0
+wait 920 3000 screen 115_C_BUY_MFRSELECT
+input 1100 1000 0 0 0 0 0 0
+input 1108 0000 0 0 0 0 0 0
+wait 1140 3000 screen 108_C_BUY_CARSELECT
+input 1340 1000 0 0 0 0 0 0
+input 1348 0000 0 0 0 0 0 0
+wait 1380 3000 screen 114_C_BUY_BUYCAR_COLOR
+input 1560 1000 0 0 0 0 0 0
+input 1568 0000 0 0 0 0 0 0
+input 1780 1000 0 0 0 0 0 0
+input 1788 0000 0 0 0 0 0 0
+wait 1820 3000 screen 122_F_TRK_LOCSELECT
+input 1980 1000 0 0 0 0 0 0
+input 1988 0000 0 0 0 0 0 0
+wait 2020 3000 screen 123_F_TRK_TRACKSELECT
+input 2180 1000 0 0 0 0 0 0
+input 2188 0000 0 0 0 0 0 0
+wait 2220 12000 screen 4_C_INI_PRERACE
+input 2380 1000 0 0 0 0 0 0
+input 2388 0000 0 0 0 0 0 0
+wait 2420 6000 screen 947_HUD
+# Drive to build speed & lap timer, dump .fh1frame on clean HUD, open Telemetry, test Rewind, open Pause
+input 2480 0000 0 200 0 0 0 0
+cvar 3100 fh1_frame_dump_frame -1
+capture 3160 01_hud_clean_driving
+# Toggle Telemetry (DPAD_DOWN = 0x0002)
+input 3200 0002 0 200 0 0 0 0
+input 3208 0000 0 200 0 0 0 0
+capture 3360 02_hud_telemetry
+# Close Telemetry (DPAD_DOWN) and trigger Rewind (Y = 0x8000)
+input 3400 0002 0 200 0 0 0 0
+input 3408 0000 0 200 0 0 0 0
+input 3500 8000 0 0 0 0 0 0
+input 3510 0000 0 0 0 0 0 0
+capture 3620 03_hud_rewind
+# Resume from Rewind (A) -> Pause Menu (START = 0x0010)
+input 3660 1000 0 0 0 0 0 0
+input 3668 0000 0 0 0 0 0 0
+input 3760 0010 0 0 0 0 0 0
+input 3768 0000 0 0 0 0 0 0
+wait 3800 3000 screen 925_PAUSE_MENU
+capture 3920 04_hud_pause_menu
+stop 4000

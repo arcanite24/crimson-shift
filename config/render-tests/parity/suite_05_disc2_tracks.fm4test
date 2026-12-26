@@ -1,0 +1,57 @@
+crimson-shift-fm4-render-test-v1
+# clock-hz 60
+# Suite 05: Disc 2 installed cars (Acura from 4d53091000000002/3) & Camino Viejo de Montserrat circuit
+input 0 0000 0 0 0 0 0 0
+wait 10 10000 screen 120_P_PRE_SPLASH
+input 60 1000 0 0 0 0 0 0
+input 70 0000 0 0 0 0 0 0
+# 3x RIGHT -> FREE PLAY -> A -> QUICK RACE -> A
+input 380 0008 0 0 0 0 0 0
+input 386 0000 0 0 0 0 0 0
+input 440 0008 0 0 0 0 0 0
+input 446 0000 0 0 0 0 0 0
+input 500 0008 0 0 0 0 0 0
+input 506 0000 0 0 0 0 0 0
+input 560 1000 0 0 0 0 0 0
+input 568 0000 0 0 0 0 0 0
+input 800 1000 0 0 0 0 0 0
+input 808 0000 0 0 0 0 0 0
+wait 840 3000 screen 115_C_BUY_MFRSELECT
+# 1x RIGHT -> Acura (contains Disc 2 cars ACU_IntegraR_01 / ACU_26_ARX01b_08)
+input 1020 0008 0 0 0 0 0 0
+input 1026 0000 0 0 0 0 0 0
+input 1100 1000 0 0 0 0 0 0
+input 1108 0000 0 0 0 0 0 0
+wait 1140 3000 screen 108_C_BUY_CARSELECT
+capture 1320 01_disc2_acura_select
+input 1360 1000 0 0 0 0 0 0
+input 1368 0000 0 0 0 0 0 0
+wait 1400 3000 screen 114_C_BUY_BUYCAR_COLOR
+input 1580 1000 0 0 0 0 0 0
+input 1588 0000 0 0 0 0 0 0
+input 1800 1000 0 0 0 0 0 0
+input 1808 0000 0 0 0 0 0 0
+wait 1840 3000 screen 122_F_TRK_LOCSELECT
+# 1x RIGHT -> Camino Viejo de Montserrat
+input 2000 0008 0 0 0 0 0 0
+input 2006 0000 0 0 0 0 0 0
+input 2080 1000 0 0 0 0 0 0
+input 2088 0000 0 0 0 0 0 0
+wait 2120 3000 screen 123_F_TRK_TRACKSELECT
+input 2280 1000 0 0 0 0 0 0
+input 2288 0000 0 0 0 0 0 0
+wait 2320 12000 screen 4_C_INI_PRERACE
+input 2480 1000 0 0 0 0 0 0
+input 2488 0000 0 0 0 0 0 0
+wait 2520 6000 screen 947_HUD
+input 2580 0000 0 180 0 0 0 0
+cvar 3200 fh1_frame_dump_frame -1
+capture 3260 02_camino_cockpit
+input 3300 0020 0 180 0 0 0 0
+input 3308 0000 0 180 0 0 0 0
+input 3360 0020 0 180 0 0 0 0
+input 3368 0000 0 180 0 0 0 0
+input 3420 0020 0 180 0 0 0 0
+input 3428 0000 0 180 0 0 0 0
+capture 3560 03_camino_chase
+stop 3640

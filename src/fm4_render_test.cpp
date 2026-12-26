@@ -41,6 +41,7 @@
 
 #include "diagnostics.h"
 #include "guest_native/guest_native.h"
+#include "ui4_screen_logger.h"
 
 REXCVAR_DEFINE_STRING(fm4_render_test_script, "", "Crimson Shift",
                       "Path to a deterministic .fm4test render-test script")
@@ -90,7 +91,7 @@ struct InputStep {
 };
 
 struct WaitStep {
-  enum class Condition { kVehicle, kVehicleMoved, kMovie, kFile, kFreeRoam };
+  enum class Condition { kVehicle, kVehicleMoved, kMovie, kFile, kFreeRoam, kScreen };
   uint64_t frame = 0;
   uint64_t max_frames = 0;
   Condition condition = Condition::kVehicle;
@@ -338,6 +339,9 @@ void LoadScript(const std::filesystem::path& path) {
         wait.text = argument;
       } else if (condition == "file" && row >> argument) {
         wait.condition = WaitStep::Condition::kFile;
+        wait.text = argument;
+      } else if (condition == "screen" && row >> argument) {
+        wait.condition = WaitStep::Condition::kScreen;
         wait.text = argument;
       } else {
         Fail("script_wait_condition");
@@ -648,6 +652,10 @@ bool WaitSatisfied(const WaitStep& wait) {
                                        g_test.wait_start_output) &&
                                   file.path.find(wait.text) != std::string::npos;
                          });
+    }
+    case WaitStep::Condition::kScreen: {
+      const std::string cur = crimson::ui4::CurrentSummary();
+      return !cur.empty() && cur.find(wait.text) != std::string::npos;
     }
   }
   return false;
