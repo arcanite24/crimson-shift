@@ -1,34 +1,61 @@
-// Crimson Shift - Native ForzaTech Vulkan 1.3 bridge (Wave 0A Stage 0 spine).
+// Crimson Shift - Native ForzaTech Vulkan 1.3 bridge (FM4 USA Retail TU v4, ABI v26).
 //
-// Starts in Stage 0 Xenos mode (`crimson_native_renderer = "xenos"`) until Wave 1
-// enables FM4 in shift-engine and Waves 2-4 wire verified TU4 guest struct bridges.
-// Zero hardcoded FM3 or unverified FM4 guest offsets live here.
+// Wave 2: Render ABI v26 (SHIFT_TITLE_FM4) + M2 guest-authoritative lighting/IBL/SH/
+// Multi-TOD (sub_823339F0 + CTrackPresentation+1600/+5200) + M3 FPVS 0x1B/.pvspatch PVS,
+// CWorldCollObjMan/CGameCollObjMan smashables (ZERO spatial hide-spheres), and
+// CRaceLineRenderData driving line.
+//
+// MANDATORY CONTRACT: All TU4 guest hooks are strictly read-only observers calling
+// the original TU4 function; `crimson_guest_native_scene_cull` remains OFF until
+// Layer-1/4 visibility equivalence passes across suites.
 
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <rex/cvar.h>
+#include <rex/filesystem.h>
 #include <rex/logging.h>
+#include <rex/memory.h>
+#include <rex/ppc/context.h>
+#include <rex/ppc/func.h>
 #include <rex/system/interfaces/graphics.h>
+#include <rex/system/kernel_state.h>
+#include <rex/system/xmemory.h>
 
 #include "diagnostics.h"
+#include "guest_native/guest_native.h"
 #include "native_renderer/forzatech_bridge/bridge_view_policy.h"
 #include "native_renderer/forzatech_bridge/coherent_pose_snapshot.h"
 #include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
 
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
 #include <shift/forzatech_render_api.h>
+#include <vulkan/vulkan.h>
+
+#include "native_renderer/forzatech_bridge/fm4_auth_lighting.h"
+#include "native_renderer/forzatech_bridge/fm4_bridge_config.h"
+#include "native_renderer/forzatech_bridge/fm4_world_oids.h"
 #endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
 #endif
 #include <Windows.h>
 #else
@@ -50,6 +77,10 @@ REXCVAR_DEFINE_UINT32(crimson_native_renderer_quality, 4, "Crimson Native Render
 REXCVAR_DEFINE_UINT32(crimson_native_renderer_compare, 0, "Crimson Native Renderer",
                       "Lockstep Xenos vs Native compare mode (0=off, 1..5)")
     .range(0u, 5u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(crimson_native_renderer_compare_split, 0.5, "Crimson Native Renderer",
+                      "Horizontal split ratio [0.05..0.95] for compare modes")
+    .range(0.05, 0.95)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(crimson_native_renderer_dll, "", "Crimson Native Renderer",
                       "Override path to shift_forzatech_render shared library")
@@ -78,74 +109,1396 @@ REXCVAR_DEFINE_UINT32(crimson_native_render_scale_pct, 100, "Crimson Native Rend
                       "Native ForzaTech internal render scale percentage (50..200)")
     .range(50u, 200u)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(crimson_native_negate_world_z, false, "Crimson Native Renderer",
+                    "Negate world Z coordinates when building Vulkan view-projection")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace crimson::native_renderer::forzatech_bridge {
 namespace {
 
-struct BridgeState {
-  std::mutex mutex;
-  MountConfig mount;
-  bool installed = false;
-  bool dll_loaded = false;
-  bool renderer_ready = false;
-  bool debug_overlay_visible = false;
-  bool dual_capture_active = false;
-  std::atomic<bool> game_view_active{false};
-  std::atomic<bool> map_view_active{false};
-  std::atomic<bool> pause_menu_open{false};
-  std::atomic<bool> narrow_view{false};
-  std::atomic<uint32_t> game_mode{0};
-  std::string current_world;
-  std::string current_ribbon;
-  CoherentPoseRing<> pose_ring;
+// Safe big-endian guest virtual memory helpers (never dereference unmapped pages).
+inline bool GuestRangeReadable(rex::memory::Memory* mem, uint32_t addr, uint32_t size) {
+  if (!mem || addr < 0x10000u || size == 0u) return false;
+  const uint64_t end = uint64_t(addr) + uint64_t(size) - 1ull;
+  if (end > 0xFFFFFFFFull) return false;
+  auto* heap = mem->LookupHeap(addr);
+  if (!heap) return false;
+  const auto acc = heap->QueryRangeAccess(addr, static_cast<uint32_t>(end));
+  return acc == rex::memory::PageAccess::kReadOnly ||
+         acc == rex::memory::PageAccess::kReadWrite ||
+         acc == rex::memory::PageAccess::kExecuteReadOnly ||
+         acc == rex::memory::PageAccess::kExecuteReadWrite;
+}
+
+inline bool SafeReadGuestU8(rex::memory::Memory* mem, uint32_t addr, uint8_t& out) {
+  if (!GuestRangeReadable(mem, addr, 1u)) return false;
+  out = *mem->TranslateVirtual<const uint8_t*>(addr);
+  return true;
+}
+
+inline bool SafeReadGuestU16(rex::memory::Memory* mem, uint32_t addr, uint16_t& out) {
+  if (!GuestRangeReadable(mem, addr, 2u)) return false;
+  const auto* p = mem->TranslateVirtual<const uint8_t*>(addr);
+  out = (uint16_t(p[0]) << 8) | uint16_t(p[1]);
+  return true;
+}
+
+inline bool SafeReadGuestU32(rex::memory::Memory* mem, uint32_t addr, uint32_t& out) {
+  if (!GuestRangeReadable(mem, addr, 4u)) return false;
+  const auto* p = mem->TranslateVirtual<const uint8_t*>(addr);
+  out = (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+  return true;
+}
+
+inline bool SafeReadGuestF32(rex::memory::Memory* mem, uint32_t addr, float& out) {
+  uint32_t bits = 0u;
+  if (!SafeReadGuestU32(mem, addr, bits)) return false;
+  std::memcpy(&out, &bits, sizeof(out));
+  return true;
+}
+
+inline bool SafeReadGuestMat4(rex::memory::Memory* mem, uint32_t addr, float out[16]) {
+  if (!GuestRangeReadable(mem, addr, 64u)) return false;
+  for (uint32_t i = 0u; i < 16u; ++i) {
+    if (!SafeReadGuestF32(mem, addr + i * 4u, out[i]) || !std::isfinite(out[i])) return false;
+  }
+  return true;
+}
+
+// Converts FM4 CPresentationView row-vector world-to-camera matrix (view + 80) +
+// projection matrix (view + 208) into ShiftFrameDesc's Vulkan reversed-Z clip-from-world.
+bool BuildVulkanVpFromGuestView(const float v_guest[16], const float p_guest[16],
+                                bool negate_world_z, double out_vp[16], double out_eye[3],
+                                float& out_fov_y, float& out_near, float& out_far,
+                                float& out_proj00, float& out_proj11) {
+  const double zs = negate_world_z ? -1.0 : 1.0;
+  const double rx = v_guest[0], ry = v_guest[4], rz = v_guest[8] * zs, rt = v_guest[12];
+  const double ux = v_guest[1], uy = v_guest[5], uz = v_guest[9] * zs, ut = v_guest[13];
+  const double fx = v_guest[2], fy = v_guest[6], fz = v_guest[10] * zs, ft = v_guest[14];
+  const double r2 = rx * rx + ry * ry + rz * rz;
+  const double u2 = ux * ux + uy * uy + uz * uz;
+  const double f2 = fx * fx + fy * fy + fz * fz;
+  if (r2 < 0.25 || r2 > 4.0 || u2 < 0.25 || u2 > 4.0 || f2 < 0.25 || f2 > 4.0) return false;
+
+  out_eye[0] = -(rt * rx + ut * ux + ft * fx);
+  out_eye[1] = -(rt * ry + ut * uy + ft * fy);
+  out_eye[2] = -(rt * rz + ut * uz + ft * fz);
+  const double e2 =
+      out_eye[0] * out_eye[0] + out_eye[1] * out_eye[1] + out_eye[2] * out_eye[2];
+  if (!std::isfinite(e2) || e2 > 1.0e11) return false;
+
+  // Derive FOV, aspect, near, far directly from verified CPresentationView + 208 proj matrix.
+  double f = std::fabs(double(p_guest[5]));
+  double aspect = 16.0 / 9.0;
+  if (f > 0.1 && f < 50.0) {
+    out_fov_y = static_cast<float>(2.0 * std::atan(1.0 / f));
+    const double p0 = std::fabs(double(p_guest[0]));
+    if (p0 > 0.05 && p0 < 50.0) {
+      aspect = std::clamp(f / p0, 0.5, 4.0);
+    }
+  } else {
+    out_fov_y = 60.0f * 3.14159265f / 180.0f;
+    f = 1.0 / std::tan(double(out_fov_y) * 0.5);
+  }
+
+  double zn = 0.25;
+  double zf = 20000.0;
+  const double p10 = std::fabs(double(p_guest[10]));
+  const double p14 = std::fabs(double(p_guest[14]));
+  if (p14 > 1e-5 && std::isfinite(p10) && std::isfinite(p14)) {
+    if (p10 >= 0.99 && p10 < 10.0) {
+      zn = std::clamp(p14 / p10, 0.05, 5.0);
+      zf = (p10 > 1.00001) ? std::clamp(p14 / (p10 - 1.0), 500.0, 50000.0) : 20000.0;
+    } else if (p10 > 1e-6 && p10 < 0.25) {
+      zn = std::clamp(p14 / (1.0 + p10), 0.05, 5.0);
+      zf = std::clamp(p14 / p10, 500.0, 50000.0);
+    }
+  }
+  out_near = static_cast<float>(zn);
+  out_far = static_cast<float>(zf);
+
+  double view[16]{};
+  view[0] = rx;
+  view[4] = ry;
+  view[8] = rz;
+  view[12] = rt;
+  view[1] = ux;
+  view[5] = uy;
+  view[9] = uz;
+  view[13] = ut;
+  view[2] = -fx;
+  view[6] = -fy;
+  view[10] = -fz;
+  view[14] = -ft;
+  view[15] = 1.0;
+
+  double proj[16]{};
+  proj[0] = f / aspect;
+  proj[5] = -f;
+  // Xbox 360 D3D9 half-pixel center (-0.5 guest px at 1280x720).
+  proj[8] = 1.0 / 1280.0;
+  proj[9] = 1.0 / 720.0;
+  proj[10] = zn / (zf - zn);
+  proj[11] = -1.0;
+  proj[14] = (zf * zn) / (zf - zn);
+  out_proj00 = static_cast<float>(proj[0]);
+  out_proj11 = static_cast<float>(proj[5]);
+
+  for (int c = 0; c < 4; ++c) {
+    for (int r = 0; r < 4; ++r) {
+      out_vp[c * 4 + r] = proj[0 * 4 + r] * view[c * 4 + 0] + proj[1 * 4 + r] * view[c * 4 + 1] +
+                          proj[2 * 4 + r] * view[c * 4 + 2] + proj[3 * 4 + r] * view[c * 4 + 3];
+    }
+  }
+  return true;
+}
+
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+
+struct RenderApi {
 #if defined(_WIN32)
-  HMODULE dll_handle = nullptr;
+  HMODULE handle = nullptr;
 #else
-  void* dll_handle = nullptr;
+  void* handle = nullptr;
 #endif
+  decltype(&shift_render_create) create = nullptr;
+  decltype(&shift_render_destroy) destroy = nullptr;
+  decltype(&shift_render_mount_content) mount_content = nullptr;
+  decltype(&shift_render_set_world) set_world = nullptr;
+  decltype(&shift_render_prewarm_ex) prewarm_ex = nullptr;
+  decltype(&shift_render_reset_auto_exposure) reset_auto_exposure = nullptr;
+  decltype(&shift_render_get_title_caps) get_title_caps = nullptr;
+  decltype(&shift_render_record_frame) record_frame = nullptr;
+  decltype(&shift_render_set_graphics) set_graphics = nullptr;
+  decltype(&shift_render_set_quality) set_quality = nullptr;
+  decltype(&shift_render_get_debug_stats) get_debug_stats = nullptr;
+  decltype(&shift_render_dump_frame_manifest) dump_frame_manifest = nullptr;
+  decltype(&shift_render_get_parity_summary) get_parity_summary = nullptr;
+
+  bool Load() {
+    if (handle) return true;
+    std::vector<std::filesystem::path> candidates;
+    const std::string cvar_dll = REXCVAR_GET(crimson_native_renderer_dll);
+    if (!cvar_dll.empty()) candidates.emplace_back(cvar_dll);
+    const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
+#if defined(_WIN32)
+    candidates.push_back(exe_dir / "shift_forzatech_render.dll");
+#else
+    candidates.push_back(exe_dir / "libshift_forzatech_render.so");
+#endif
+#if defined(CRIMSON_SHIFT_FORZATECH_RENDER_DEFAULT_DLL)
+    candidates.emplace_back(CRIMSON_SHIFT_FORZATECH_RENDER_DEFAULT_DLL);
+#endif
+    for (const auto& p : candidates) {
+      std::error_code ec;
+      if (p.empty() || !std::filesystem::is_regular_file(p, ec)) continue;
+#if defined(_WIN32)
+      handle = LoadLibraryW(p.wstring().c_str());
+#else
+      handle = dlopen(p.c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
+      if (handle) {
+        REXLOG_INFO("Loaded ForzaTech Render ABI v{} DLL: {}", SHIFT_FORZATECH_RENDER_ABI_VERSION,
+                    p.string());
+        break;
+      }
+    }
+    if (!handle) {
+      REXLOG_ERROR("Failed to load shift_forzatech_render shared library");
+      return false;
+    }
+
+    auto sym = [this](const char* name) -> void* {
+#if defined(_WIN32)
+      return reinterpret_cast<void*>(GetProcAddress(handle, name));
+#else
+      return dlsym(handle, name);
+#endif
+    };
+    create = reinterpret_cast<decltype(create)>(sym("shift_render_create"));
+    destroy = reinterpret_cast<decltype(destroy)>(sym("shift_render_destroy"));
+    mount_content = reinterpret_cast<decltype(mount_content)>(sym("shift_render_mount_content"));
+    set_world = reinterpret_cast<decltype(set_world)>(sym("shift_render_set_world"));
+    prewarm_ex = reinterpret_cast<decltype(prewarm_ex)>(sym("shift_render_prewarm_ex"));
+    reset_auto_exposure =
+        reinterpret_cast<decltype(reset_auto_exposure)>(sym("shift_render_reset_auto_exposure"));
+    get_title_caps = reinterpret_cast<decltype(get_title_caps)>(sym("shift_render_get_title_caps"));
+    record_frame = reinterpret_cast<decltype(record_frame)>(sym("shift_render_record_frame"));
+    set_graphics = reinterpret_cast<decltype(set_graphics)>(sym("shift_render_set_graphics"));
+    set_quality = reinterpret_cast<decltype(set_quality)>(sym("shift_render_set_quality"));
+    get_debug_stats =
+        reinterpret_cast<decltype(get_debug_stats)>(sym("shift_render_get_debug_stats"));
+    dump_frame_manifest =
+        reinterpret_cast<decltype(dump_frame_manifest)>(sym("shift_render_dump_frame_manifest"));
+    get_parity_summary =
+        reinterpret_cast<decltype(get_parity_summary)>(sym("shift_render_get_parity_summary"));
+
+    if (!create || !destroy || !mount_content || !record_frame) {
+      REXLOG_ERROR("shift_forzatech_render missing required ABI v26 entry points");
+      Unload();
+      return false;
+    }
+    return true;
+  }
+
+  void Unload() {
+    if (!handle) return;
+#if defined(_WIN32)
+    FreeLibrary(handle);
+#else
+    dlclose(handle);
+#endif
+    handle = nullptr;
+    create = nullptr;
+    destroy = nullptr;
+    mount_content = nullptr;
+    set_world = nullptr;
+    prewarm_ex = nullptr;
+    reset_auto_exposure = nullptr;
+    get_title_caps = nullptr;
+    record_frame = nullptr;
+    set_graphics = nullptr;
+    set_quality = nullptr;
+    get_debug_stats = nullptr;
+    dump_frame_manifest = nullptr;
+    get_parity_summary = nullptr;
+  }
 };
 
-BridgeState g_state;
+struct VkColorTarget {
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+  VkFormat format = VK_FORMAT_UNDEFINED;
+  uint32_t width = 0u;
+  uint32_t height = 0u;
+};
 
-void UnloadDllLocked() {
-  if (!g_state.dll_handle) return;
-#if defined(_WIN32)
-  FreeLibrary(g_state.dll_handle);
-#else
-  dlclose(g_state.dll_handle);
-#endif
-  g_state.dll_handle = nullptr;
-  g_state.dll_loaded = false;
-  g_state.renderer_ready = false;
+struct SceneSnapshot {
+  uint64_t seq = 0u;
+  uint64_t track_gen = 0u;
+  uint32_t track_id = 0u;
+  uint32_t tod_index = 0u;
+  uint32_t game_mode = 0u;
+  uint32_t camera_mode = 0u;
+  uint32_t frame_flags = 0u;
+  bool valid_3d = false;
+  bool is_paused = false;
+  bool is_rewinding = false;
+  bool is_showroom = false;
+  bool race_started = false;
+  float time_of_day_sec = 43200.0f;
+  float real_time_sec = 0.0f;
+  float dt_sec = 1.0f / 60.0f;
+  float near_plane = 0.25f;
+  float far_plane = 20000.0f;
+  float fov_y = 1.0472f;
+  float proj00 = 1.0f;
+  float proj11 = -1.0f;
+  double view_proj_d[16]{};
+  double eye_d[3]{};
+  std::string world_spec;
+  ShiftAuthLightingState auth_lighting{};
+  float auth_c222_sky_scale[4]{};
+  float auth_c223_road_spec[4]{};
+  float auth_c247_dark_color[4]{};
+  float auth_track_lightmap_params[4]{};
+  bool auth_has_extended = false;
+  uint32_t pvs_total_instances = 0u;
+  uint32_t pvs_visible_instances = 0u;
+  uint32_t pvs_disturbed_coll_objs = 0u;
+  std::array<int32_t, fm4_world_oids::kTrackMaxActivePvsZones> pvs_active_zones{-1, -1, -1,
+                                                                                -1, -1, -1};
+  std::vector<uint32_t> hidden_world_oids;
+  uint64_t hidden_world_oids_hash = 0u;
+  std::vector<ShiftSmashableBodyState> smashable_bodies;
+  bool guest_smashables_authoritative = false;
+  std::vector<ShiftDrivingLineVertex> driving_line_vertices;
+};
+
+// Shared M2/M3 observed guest state (written by read-only TU4 observer hooks).
+std::mutex g_obs_mutex;
+std::string g_observed_track = "HomeSpace07";
+std::string g_observed_ribbon = "ribbon_00";
+uint32_t g_observed_tod_index = 0u;
+uint64_t g_observed_track_gen = 1u;
+std::atomic<uint64_t> g_vdswap_seq{0u};
+std::atomic<uint32_t> g_race_session_addr{0u};
+std::atomic<uint32_t> g_active_track_addr{0u};
+
+Fm4AuthLightingStore g_auth_lighting_store{};
+fm4_world_oids::Fm4WorldOidsStore g_world_oids_store{};
+
+struct ObservedCameraState {
+  std::mutex mtx;
+  float view_mat[16]{};
+  float proj_mat[16]{};
+  uint64_t frame_stamp = 0u;
+  bool valid = false;
+};
+ObservedCameraState g_obs_cam{};
+
+// Track whether the current thread is inside a main-camera CTrackPresentation::Render pass.
+thread_local uint32_t g_tl_main_track_addr = 0u;
+thread_local uint32_t g_tl_main_tod_index = 0u;
+thread_local bool g_tl_main_camera_pass = false;
+
+std::string FormatRibbonName(uint32_t ribbon_index) {
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "ribbon_%02u", ribbon_index);
+  return std::string(buf);
 }
+
+bool IsHomespaceTrackName(std::string_view name) {
+  return name.find("HomeSpace") != std::string_view::npos ||
+         name.find("Homespace") != std::string_view::npos ||
+         name.find("homespace") != std::string_view::npos ||
+         name.find("AutoVista") != std::string_view::npos ||
+         name.find("Autovista") != std::string_view::npos ||
+         name.find("Showroom") != std::string_view::npos;
+}
+
+class BridgeImpl {
+ public:
+  static constexpr size_t kRingSize = 8u;
+  static constexpr size_t kTargetCount = 3u;
+
+  struct RecordPayload {
+    BridgeImpl* self = nullptr;
+    VkColorTarget target{};
+    SceneSnapshot snap{};
+    bool camera_cut = false;
+    bool exposure_reset = false;
+    float jitter_x = 0.0f;
+    float jitter_y = 0.0f;
+  };
+
+  void Install(rex::system::IGraphicsSystem* gs, const MountConfig& mount) {
+    std::lock_guard lock(lifecycle_mutex_);
+    shutting_down_.store(false, std::memory_order_release);
+    graphics_system_ = gs;
+    mount_ = mount;
+    installed_ = true;
+
+    if (gs) {
+      rex::system::NativeSceneBridge bridge{};
+      bridge.user = this;
+      bridge.on_device_ready = &OnDeviceReadyThunk;
+      bridge.on_device_shutdown = &OnDeviceShutdownThunk;
+      bridge.on_prepare_swap = &OnPrepareSwapThunk;
+      bridge.on_finish_swap = &OnFinishSwapThunk;
+      gs->SetNativeSceneBridge(&bridge);
+    }
+
+    const std::string mode = REXCVAR_GET(crimson_native_renderer);
+    REXLOG_INFO(
+        "ForzaTech FM4 render bridge installed (ABI v{}, title=SHIFT_TITLE_FM4, mode={}, "
+        "stage={}, game_root={}, tu={}, disc2={})",
+        SHIFT_FORZATECH_RENDER_ABI_VERSION, mode, REXCVAR_GET(crimson_native_renderer_bypass_stage),
+        mount.game_root.string(), ResolveFm4TuPath(mount.tu_path).string(),
+        ResolveFm4Disc2Path(mount.disc2_path).string());
+    diagnostics::RecordEvent(
+        "forzatech_bridge.installed",
+        {{"abi_version", std::to_string(SHIFT_FORZATECH_RENDER_ABI_VERSION)},
+         {"title_id", "SHIFT_TITLE_FM4"},
+         {"mode", mode},
+         {"bypass_stage", std::to_string(REXCVAR_GET(crimson_native_renderer_bypass_stage))},
+         {"game_root", mount.game_root.string()}});
+  }
+
+  void Uninstall(rex::system::IGraphicsSystem* gs) {
+    std::lock_guard lock(lifecycle_mutex_);
+    shutting_down_.store(true, std::memory_order_release);
+    if (gs) gs->SetNativeSceneBridge(nullptr);
+    OnDeviceShutdown();
+    graphics_system_ = nullptr;
+    installed_ = false;
+  }
+
+  void PublishCurrentSceneSnapshot(uint64_t seq) {
+    SceneSnapshot snap{};
+    snap.seq = seq;
+
+    float v_guest[16]{}, p_guest[16]{};
+    bool cam_valid = false;
+    {
+      std::lock_guard clk(g_obs_cam.mtx);
+      if (g_obs_cam.valid && (seq <= g_obs_cam.frame_stamp + 8u)) {
+        std::memcpy(v_guest, g_obs_cam.view_mat, sizeof(v_guest));
+        std::memcpy(p_guest, g_obs_cam.proj_mat, sizeof(p_guest));
+        cam_valid = true;
+      }
+    }
+
+    std::string track, ribbon;
+    uint64_t track_gen = 0u;
+    uint32_t tod_idx = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      track = g_observed_track;
+      ribbon = g_observed_ribbon;
+      track_gen = g_observed_track_gen;
+      tod_idx = g_observed_tod_index;
+    }
+
+    snap.track_gen = track_gen;
+    snap.tod_index = tod_idx;
+    snap.is_showroom = IsHomespaceTrackName(track);
+    snap.world_spec = ribbon.empty() ? track : (track + "/" + ribbon);
+    snap.is_paused = pause_menu_open_.load(std::memory_order_relaxed);
+    snap.game_mode = game_mode_.load(std::memory_order_relaxed);
+
+    const auto now = std::chrono::steady_clock::now();
+    if (!has_clock_) {
+      start_time_ = now;
+      last_time_ = now;
+      has_clock_ = true;
+    }
+    snap.real_time_sec = std::chrono::duration<float>(now - start_time_).count();
+    snap.dt_sec =
+        std::clamp(std::chrono::duration<float>(now - last_time_).count(), 0.001f, 0.1f);
+    last_time_ = now;
+
+    if (cam_valid) {
+      const bool neg_z = REXCVAR_GET(crimson_native_negate_world_z);
+      snap.valid_3d = BuildVulkanVpFromGuestView(v_guest, p_guest, neg_z, snap.view_proj_d,
+                                                 snap.eye_d, snap.fov_y, snap.near_plane,
+                                                 snap.far_plane, snap.proj00, snap.proj11);
+    }
+
+    // M2: Guest-authoritative FM4 lighting + L1 SH + discrete Multi-TOD.
+    Fm4ObservedAuthLighting auth_l{};
+    if (g_auth_lighting_store.QueryFresh(track_gen, seq, 8u, auth_l)) {
+      snap.auth_lighting = auth_l.state;
+      std::memcpy(snap.auth_c222_sky_scale, auth_l.c222_sky_scale,
+                  sizeof(snap.auth_c222_sky_scale));
+      std::memcpy(snap.auth_c223_road_spec, auth_l.c223_road_spec1,
+                  sizeof(snap.auth_c223_road_spec));
+      std::memcpy(snap.auth_c247_dark_color, auth_l.c247_dark_color,
+                  sizeof(snap.auth_c247_dark_color));
+      std::memcpy(snap.auth_track_lightmap_params, auth_l.state.track_lightmap_params,
+                  sizeof(snap.auth_track_lightmap_params));
+      snap.auth_has_extended = true;
+      snap.tod_index = auth_l.tod_index;
+      snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_LIGHTING;
+    }
+
+    // M3: Guest-authoritative FPVS 0x1B/.pvspatch PVS + smashable OIDs + driving line.
+    fm4_world_oids::Fm4MergedWorldOids merged_oids{};
+    if (g_world_oids_store.BuildMergedSnapshot(track_gen, ribbon, seq, 8u, merged_oids)) {
+      snap.pvs_total_instances = merged_oids.pvs_total_oids;
+      snap.pvs_visible_instances = merged_oids.pvs_visible_oids;
+      snap.pvs_disturbed_coll_objs = merged_oids.disturbed_coll_objs;
+      snap.pvs_active_zones = merged_oids.active_zones;
+      snap.hidden_world_oids = std::move(merged_oids.hidden_oids);
+      snap.hidden_world_oids_hash = merged_oids.hidden_oids_hash;
+      snap.smashable_bodies = std::move(merged_oids.smashable_bodies);
+      snap.guest_smashables_authoritative = merged_oids.has_coll_objs;
+      snap.driving_line_vertices = std::move(merged_oids.driving_line_vertices);
+      if (merged_oids.has_pvs || merged_oids.has_coll_objs) {
+        snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS;
+      }
+    }
+
+    {
+      std::lock_guard rl(ring_mutex_);
+      ring_[size_t(seq % kRingSize)] = snap;
+      latest_ring_seq_.store(seq, std::memory_order_release);
+    }
+
+    const bool lockstep = (REXCVAR_GET(crimson_native_renderer_compare) >= 1u) ||
+                          (dual_cap_state_.load(std::memory_order_acquire) != 0u);
+    OnVdSwapParity(seq, snap.valid_3d, lockstep);
+  }
+
+  bool IsDllLoaded() const { return dll_loaded_.load(std::memory_order_acquire); }
+  bool IsRendererReady() const { return renderer_ready_.load(std::memory_order_acquire); }
+  bool IsNativeActive() const {
+    return renderer_ready_.load(std::memory_order_acquire) &&
+           REXCVAR_GET(crimson_native_renderer) == "native";
+  }
+
+  bool BeginDualCapture(std::string* reason_out) {
+    if (!have_device_.load(std::memory_order_acquire)) {
+      if (reason_out) *reason_out = "Vulkan device not ready";
+      return false;
+    }
+    if (!init_started_.load(std::memory_order_acquire)) StartInitAsync();
+    if (!renderer_ready_.load(std::memory_order_acquire)) {
+      if (reason_out) *reason_out = "Native ForzaTech renderer still initializing";
+      return false;
+    }
+    dual_cap_warmup_left_ = 2u;
+    dual_cap_state_.store(1u, std::memory_order_release);
+    return true;
+  }
+
+  bool WaitForDualCaptureReady(DualCaptureMeta& out_meta, uint32_t timeout_ms) {
+    std::unique_lock lk(dual_cap_mutex_);
+    const bool ok = dual_cap_cv_.wait_for(
+        lk, std::chrono::milliseconds(timeout_ms),
+        [this] { return dual_cap_state_.load(std::memory_order_acquire) == 3u; });
+    if (ok) out_meta = dual_cap_meta_;
+    return ok;
+  }
+
+  void EndDualCapture() { dual_cap_state_.store(0u, std::memory_order_release); }
+  bool IsDualCaptureActive() const {
+    return dual_cap_state_.load(std::memory_order_acquire) != 0u;
+  }
+
+  void GetF3TelemetrySnapshot(NativeF3TelemetrySnapshot& out) {
+    out = {};
+    out.dll_loaded = IsDllLoaded();
+    out.renderer_ready = IsRendererReady();
+    out.bypass_stage = REXCVAR_GET(crimson_native_renderer_bypass_stage);
+    out.quality_preset = REXCVAR_GET(crimson_native_renderer_quality);
+    {
+      std::lock_guard plk(parity_snap_mutex_);
+      if (has_last_parity_snap_) {
+        out.frame_flags = last_parity_snap_.frame_flags;
+        std::snprintf(out.world_spec, sizeof(out.world_spec), "%s",
+                      last_parity_snap_.world_spec.c_str());
+      }
+    }
+    std::lock_guard cl(ctx_mutex_);
+    if (ctx_ && api_.get_parity_summary) {
+      ShiftParityManifestSummary sum{};
+      if (api_.get_parity_summary(ctx_, &sum) == 0) {
+        out.draws_drawn = sum.draws_drawn;
+        out.visible_crowd_spectators = sum.crowd_spectators;
+      }
+    }
+  }
+
+  void GetNativeRenderUiSnapshot(NativeRenderUiSnapshot& out) {
+    out = {};
+    out.dll_loaded = IsDllLoaded();
+    out.renderer_ready = IsRendererReady();
+    out.native_active = IsNativeActive();
+    out.full_bypass = out.native_active && REXCVAR_GET(crimson_native_renderer_bypass_stage) >= 4u;
+    std::lock_guard cl(ctx_mutex_);
+    if (ctx_ && api_.get_debug_stats) {
+      ShiftRenderDebugStats st{};
+      if (api_.get_debug_stats(ctx_, &st) == 0) {
+        out.has_stats = true;
+        out.render_w = st.render_w;
+        out.render_h = st.render_h;
+        out.msaa = st.msaa;
+        out.resident_draws = st.resident_draws;
+        out.draws_drawn = st.draws_drawn;
+        out.draws_culled = st.draws_culled;
+        out.hiz_culled = st.hiz_culled;
+        out.shadow_draws = st.shadow_draws;
+        out.world_triangles = st.world_triangles;
+        out.world_chunks = st.world_chunks;
+        out.world_tex_count = st.world_tex_count;
+        out.loaded_cars = st.loaded_cars;
+        out.vram_used_bytes = st.vram_used_bytes;
+        out.vram_budget_bytes = st.vram_budget_bytes;
+        out.gpu_frame_ms = st.gpu_frame_ms;
+        std::snprintf(out.device_name, sizeof(out.device_name), "%s", st.device_name);
+      }
+    }
+  }
+
+  std::atomic<bool> game_view_active_{false};
+  std::atomic<bool> map_view_active_{false};
+  std::atomic<bool> pause_menu_open_{false};
+  std::atomic<bool> narrow_view_{false};
+  std::atomic<uint32_t> game_mode_{0u};
+  std::atomic<bool> debug_overlay_visible_{false};
+
+ private:
+  static void OnDeviceReadyThunk(void* user, const rex::system::NativeVulkanDeviceInfo& info) {
+    static_cast<BridgeImpl*>(user)->OnDeviceReady(info);
+  }
+  static void OnDeviceShutdownThunk(void* user) {
+    static_cast<BridgeImpl*>(user)->OnDeviceShutdown();
+  }
+  static bool OnPrepareSwapThunk(void* user, const rex::system::NativePreSwapRequest& req,
+                                 rex::system::NativePreSwapResult& out) {
+    return static_cast<BridgeImpl*>(user)->OnPrepareSwap(req, out);
+  }
+  static void OnFinishSwapThunk(void* user, uint64_t seq) {
+    static_cast<BridgeImpl*>(user)->OnFinishSwap(seq);
+  }
+  static void RecordCallbackThunk(void* vk_cmd, void* user) {
+    auto* p = static_cast<RecordPayload*>(user);
+    if (!p || !p->self) return;
+    p->self->ExecuteRecord(vk_cmd, *p);
+  }
+
+  ShiftNativeGraphicsDesc BuildGraphicsDesc() const {
+    ShiftNativeGraphicsDesc d{};
+    d.struct_size = sizeof(ShiftNativeGraphicsDesc);
+    d.quality_preset = uint8_t(REXCVAR_GET(crimson_native_renderer_quality));
+    d.apply_overrides = 1u;
+    d.msaa = uint8_t(REXCVAR_GET(crimson_native_renderer_msaa));
+    d.shadow_size = REXCVAR_GET(crimson_native_renderer_shadow_size);
+    d.shadow_cascades = uint8_t(REXCVAR_GET(crimson_native_renderer_shadow_cascades));
+    d.anisotropy = float(REXCVAR_GET(crimson_native_anisotropy));
+    d.model_lod = 3u;
+    d.draw_distance = 3u;
+    d.car_detail = 1u;
+    if (IsParityStrictRetailEnabled()) {
+      ApplyStrictRetailGraphics(d);
+    }
+    return d;
+  }
+
+  void OnDeviceReady(const rex::system::NativeVulkanDeviceInfo& info) {
+    vk_info_ = info;
+    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(info.get_instance_proc_addr);
+    auto gdpa = gipa ? reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+                           gipa(reinterpret_cast<VkInstance>(info.instance), "vkGetDeviceProcAddr"))
+                     : nullptr;
+    if (gdpa) {
+      auto dev = reinterpret_cast<VkDevice>(info.device);
+      vk_create_image_ = reinterpret_cast<PFN_vkCreateImage>(gdpa(dev, "vkCreateImage"));
+      vk_destroy_image_ = reinterpret_cast<PFN_vkDestroyImage>(gdpa(dev, "vkDestroyImage"));
+      vk_get_mem_reqs_ = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
+          gdpa(dev, "vkGetImageMemoryRequirements"));
+      vk_alloc_mem_ = reinterpret_cast<PFN_vkAllocateMemory>(gdpa(dev, "vkAllocateMemory"));
+      vk_free_mem_ = reinterpret_cast<PFN_vkFreeMemory>(gdpa(dev, "vkFreeMemory"));
+      vk_bind_mem_ = reinterpret_cast<PFN_vkBindImageMemory>(gdpa(dev, "vkBindImageMemory"));
+      vk_create_view_ = reinterpret_cast<PFN_vkCreateImageView>(gdpa(dev, "vkCreateImageView"));
+      vk_destroy_view_ = reinterpret_cast<PFN_vkDestroyImageView>(gdpa(dev, "vkDestroyImageView"));
+    }
+    if (gipa) {
+      vk_get_phys_mem_props_ = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+          gipa(reinterpret_cast<VkInstance>(info.instance), "vkGetPhysicalDeviceMemoryProperties"));
+    }
+    have_device_.store(true, std::memory_order_release);
+    if (REXCVAR_GET(crimson_native_renderer) == "native" ||
+        REXCVAR_GET(crimson_native_renderer_compare) > 0u || IsParityBundleConfigured()) {
+      StartInitAsync();
+    }
+  }
+
+  void StartInitAsync() {
+    if (init_started_.exchange(true)) return;
+    init_thread_ = std::thread([this]() {
+      if (!api_.Load()) return;
+      dll_loaded_.store(true, std::memory_order_release);
+
+      ShiftBorrowedVulkanDesc vk_desc{};
+      vk_desc.abi_version = SHIFT_FORZATECH_RENDER_ABI_VERSION;
+      vk_desc.instance = vk_info_.instance;
+      vk_desc.physical_device = vk_info_.physical_device;
+      vk_desc.device = vk_info_.device;
+      vk_desc.get_instance_proc_addr =
+          reinterpret_cast<ShiftVkGetInstanceProcAddrFn>(vk_info_.get_instance_proc_addr);
+      vk_desc.graphics_queue_family = vk_info_.graphics_queue_family;
+      vk_desc.graphics_queue = vk_info_.graphics_queue;
+      vk_desc.transfer_queue = vk_info_.transfer_queue;
+      vk_desc.queue_lock_user = vk_info_.queue_lock_user;
+      vk_desc.lock_queue = vk_info_.lock_queue;
+      vk_desc.unlock_queue = vk_info_.unlock_queue;
+      vk_desc.enabled_features = ResolveFm4BorrowedVkFeatures(vk_info_.enabled_feature_bits);
+      vk_desc.msaa = REXCVAR_GET(crimson_native_renderer_msaa);
+      vk_desc.shadow_size = REXCVAR_GET(crimson_native_renderer_shadow_size);
+      vk_desc.shadow_cascades = REXCVAR_GET(crimson_native_renderer_shadow_cascades);
+      vk_desc.anisotropy = float(REXCVAR_GET(crimson_native_anisotropy));
+      vk_desc.rt_mode = SHIFT_RENDER_RT_OFF;
+      vk_desc.quality_preset = uint8_t(REXCVAR_GET(crimson_native_renderer_quality));
+      vk_desc.reverse_z = 1u;
+
+      std::string pcache_u8;
+      if (!mount_.cache_dir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(mount_.cache_dir, ec);
+        pcache_u8 = (mount_.cache_dir / "fm4_vk_pipeline_cache.bin").string();
+        vk_desc.pipeline_cache_path = pcache_u8.c_str();
+      }
+
+      ShiftRenderContext* created = nullptr;
+      char err[512]{};
+      if (api_.create(&vk_desc, &created, err, sizeof(err)) != 0 || !created) {
+        REXLOG_ERROR("ForzaTech FM4 shift_render_create failed: {}", err);
+        return;
+      }
+
+      const std::string game_root_u8 = mount_.game_root.string();
+      const std::string tu_u8 = ResolveFm4TuPath(mount_.tu_path).string();
+      const std::string disc2_u8 = ResolveFm4Disc2Path(mount_.disc2_path).string();
+      const std::string dlc_u8 = mount_.dlc_dir.string();
+      std::vector<std::string> mod_u8;
+      const char* mod_ptrs[SHIFT_RENDER_MAX_EXTRA_ROOTS]{};
+      for (size_t i = 0; i < mount_.mod_roots.size() && i < SHIFT_RENDER_MAX_EXTRA_ROOTS; ++i) {
+        mod_u8.push_back(mount_.mod_roots[i].string());
+        mod_ptrs[i] = mod_u8.back().c_str();
+      }
+
+      std::string init_track, init_ribbon;
+      uint32_t init_tod = 0u;
+      {
+        std::lock_guard olk(g_obs_mutex);
+        init_track = g_observed_track;
+        init_ribbon = g_observed_ribbon;
+        init_tod = g_observed_tod_index;
+      }
+
+      ShiftContentMountDesc md{};
+      md.game_root = game_root_u8.c_str();
+      md.tu_path = tu_u8.empty() ? nullptr : tu_u8.c_str();
+      md.dlc_dir = dlc_u8.empty() ? nullptr : dlc_u8.c_str();
+      md.disc2_path = disc2_u8.empty() ? nullptr : disc2_u8.c_str();
+      md.mod_root_count = uint32_t(mod_u8.size());
+      for (size_t i = 0; i < mod_u8.size(); ++i) md.mod_roots[i] = mod_ptrs[i];
+      md.world_name = init_track.c_str();
+      md.ribbon_name = init_ribbon.empty() ? nullptr : init_ribbon.c_str();
+      md.title_id = SHIFT_TITLE_FM4;
+      md.game_id = "fm4";
+      md.tod_index = init_tod;
+
+      if (api_.mount_content(created, &md, err, sizeof(err)) != 0) {
+        REXLOG_ERROR("ForzaTech FM4 mount_content failed: {}", err);
+        api_.destroy(created);
+        return;
+      }
+      if (api_.set_graphics) {
+        const ShiftNativeGraphicsDesc gfx = BuildGraphicsDesc();
+        char gerr[256]{};
+        if (api_.set_graphics(created, &gfx, gerr, sizeof(gerr)) != 0) {
+          REXLOG_WARN("ForzaTech FM4 init set_graphics warning: {}", gerr);
+        }
+      }
+      if (api_.prewarm_ex) {
+        (void)api_.prewarm_ex(created, 1280u, 720u, uint32_t(VK_FORMAT_A2B10G10R10_UNORM_PACK32), 0u,
+                              err, sizeof(err));
+      }
+      if (api_.reset_auto_exposure) api_.reset_auto_exposure(created);
+
+      {
+        std::lock_guard cl(ctx_mutex_);
+        ctx_ = created;
+        loaded_world_spec_ = init_ribbon.empty() ? init_track : (init_track + "/" + init_ribbon);
+      }
+      renderer_ready_.store(true, std::memory_order_release);
+      REXLOG_INFO(
+          "ForzaTech FM4 native renderer ready (ABI v{}, features=0x{:X}, world={}, disc2={}, "
+          "tu={})",
+          SHIFT_FORZATECH_RENDER_ABI_VERSION, vk_desc.enabled_features, loaded_world_spec_,
+          disc2_u8.empty() ? "none" : disc2_u8, tu_u8.empty() ? "none" : tu_u8);
+    });
+  }
+
+  void OnDeviceShutdown() {
+    have_device_.store(false, std::memory_order_release);
+    renderer_ready_.store(false, std::memory_order_release);
+    dual_cap_state_.store(0u, std::memory_order_release);
+    dual_cap_cv_.notify_all();
+    if (init_thread_.joinable()) init_thread_.join();
+    if (world_switch_thread_.joinable()) world_switch_thread_.join();
+    {
+      std::lock_guard cl(ctx_mutex_);
+      if (ctx_ && api_.destroy) {
+        api_.destroy(ctx_);
+        ctx_ = nullptr;
+      }
+    }
+    DestroyTargets();
+    api_.Unload();
+    dll_loaded_.store(false, std::memory_order_release);
+    init_started_.store(false, std::memory_order_release);
+  }
+
+  bool EnsureTarget(VkColorTarget& t, uint32_t width, uint32_t height, VkFormat format) {
+    if (width == 0u || height == 0u) return false;
+    if (t.image != VK_NULL_HANDLE && t.width == width && t.height == height &&
+        t.format == format) {
+      return true;
+    }
+    auto dev = reinterpret_cast<VkDevice>(vk_info_.device);
+    if (!dev || !vk_create_image_ || !vk_alloc_mem_ || !vk_bind_mem_ || !vk_create_view_ ||
+        !vk_get_mem_reqs_ || !vk_get_phys_mem_props_) {
+      return false;
+    }
+    if (t.view && vk_destroy_view_) vk_destroy_view_(dev, t.view, nullptr);
+    if (t.image && vk_destroy_image_) vk_destroy_image_(dev, t.image, nullptr);
+    if (t.memory && vk_free_mem_) vk_free_mem_(dev, t.memory, nullptr);
+    t = {};
+
+    VkPhysicalDeviceMemoryProperties mem_props{};
+    vk_get_phys_mem_props_(reinterpret_cast<VkPhysicalDevice>(vk_info_.physical_device), &mem_props);
+
+    VkImageCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = format;
+    ci.extent = {width, height, 1};
+    ci.mipLevels = 1;
+    ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vk_create_image_(dev, &ci, nullptr, &t.image) != VK_SUCCESS) return false;
+
+    VkMemoryRequirements req{};
+    vk_get_mem_reqs_(dev, t.image, &req);
+    uint32_t mem_type = UINT32_MAX;
+    for (uint32_t i = 0; i < mem_props.memoryTypeCount; ++i) {
+      if ((req.memoryTypeBits & (1u << i)) &&
+          (mem_props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+        mem_type = i;
+        break;
+      }
+    }
+    if (mem_type == UINT32_MAX) {
+      vk_destroy_image_(dev, t.image, nullptr);
+      t = {};
+      return false;
+    }
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = mem_type;
+    if (vk_alloc_mem_(dev, &ai, nullptr, &t.memory) != VK_SUCCESS ||
+        vk_bind_mem_(dev, t.image, t.memory, 0) != VK_SUCCESS) {
+      if (t.memory) vk_free_mem_(dev, t.memory, nullptr);
+      vk_destroy_image_(dev, t.image, nullptr);
+      t = {};
+      return false;
+    }
+    VkImageViewCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = t.image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vk_create_view_(dev, &vi, nullptr, &t.view) != VK_SUCCESS) {
+      vk_free_mem_(dev, t.memory, nullptr);
+      vk_destroy_image_(dev, t.image, nullptr);
+      t = {};
+      return false;
+    }
+    t.format = format;
+    t.width = width;
+    t.height = height;
+    return true;
+  }
+
+  bool EnsureTargets(uint32_t width, uint32_t height) {
+    for (auto& t : targets_) {
+      if (!EnsureTarget(t, width, height, VK_FORMAT_A2B10G10R10_UNORM_PACK32)) {
+        DestroyTargets();
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void DestroyTargets() {
+    auto dev = reinterpret_cast<VkDevice>(vk_info_.device);
+    if (!dev) return;
+    for (auto& t : targets_) {
+      if (t.view && vk_destroy_view_) vk_destroy_view_(dev, t.view, nullptr);
+      if (t.image && vk_destroy_image_) vk_destroy_image_(dev, t.image, nullptr);
+      if (t.memory && vk_free_mem_) vk_free_mem_(dev, t.memory, nullptr);
+      t = {};
+    }
+  }
+
+  bool OnPrepareSwap(const rex::system::NativePreSwapRequest& req,
+                     rex::system::NativePreSwapResult& out) {
+    const uint32_t cap_st = dual_cap_state_.load(std::memory_order_acquire);
+    const bool parity_force = ShouldForceLockstepForParity(req.frame_sequence);
+    const bool renderer_native = (REXCVAR_GET(crimson_native_renderer) == "native");
+    const uint32_t cfg_cmp = REXCVAR_GET(crimson_native_renderer_compare);
+    if (!renderer_native && cfg_cmp == 0u && cap_st == 0u && !parity_force) return false;
+    if (!init_started_.load(std::memory_order_acquire)) StartInitAsync();
+    if (!renderer_ready_.load(std::memory_order_acquire)) return false;
+
+    uint32_t compare_mode = cfg_cmp;
+    if (cap_st == 1u) {
+      if (dual_cap_warmup_left_ > 1u) {
+        --dual_cap_warmup_left_;
+        return false;
+      }
+      if (dual_cap_warmup_left_ == 1u) {
+        --dual_cap_warmup_left_;
+        compare_mode = 3u;
+      } else {
+        compare_mode = 3u;
+        dual_cap_target_seq_.store(req.frame_sequence, std::memory_order_release);
+        dual_cap_state_.store(2u, std::memory_order_release);
+      }
+    } else if (cap_st >= 2u || parity_force) {
+      compare_mode = 3u;
+    }
+
+    SceneSnapshot snap{};
+    bool found = false;
+    {
+      std::lock_guard rl(ring_mutex_);
+      const uint64_t latest = latest_ring_seq_.load(std::memory_order_acquire);
+      if (latest > 0u) {
+        const size_t exact = size_t(req.frame_sequence % kRingSize);
+        if (ring_[exact].seq == req.frame_sequence && ring_[exact].valid_3d) {
+          snap = ring_[exact];
+          found = true;
+        } else {
+          const size_t newest = size_t(latest % kRingSize);
+          if (ring_[newest].valid_3d) {
+            snap = ring_[newest];
+            found = true;
+          }
+        }
+      }
+    }
+    if (!found || !snap.valid_3d) return false;
+    if (world_switch_in_flight_.load(std::memory_order_acquire)) return false;
+
+    // Trigger non-blocking async world switch so guest never stalls or drops inputs!
+    if (!snap.world_spec.empty() && api_.set_world) {
+      std::string cur_loaded;
+      {
+        std::lock_guard cl(ctx_mutex_);
+        cur_loaded = loaded_world_spec_;
+      }
+      if (snap.world_spec != cur_loaded &&
+          !world_switch_in_flight_.exchange(true, std::memory_order_acq_rel)) {
+        if (world_switch_thread_.joinable()) world_switch_thread_.join();
+        const std::string target_spec = snap.world_spec;
+        const double fx = snap.eye_d[0];
+        const double fz = snap.eye_d[2];
+        const uint32_t tod = snap.tod_index;
+        world_switch_thread_ = std::thread([this, target_spec, fx, fz, tod]() {
+          std::lock_guard cl(ctx_mutex_);
+          if (ctx_ && api_.set_world && !shutting_down_.load(std::memory_order_acquire)) {
+            char werr[256]{};
+            if (api_.set_world(ctx_, target_spec.c_str(), fx, fz, werr, sizeof(werr)) == 0) {
+              loaded_world_spec_ = target_spec;
+              if (api_.reset_auto_exposure) api_.reset_auto_exposure(ctx_);
+              REXLOG_INFO("ForzaTech FM4 switched world to {} (tod_index={})", loaded_world_spec_,
+                          tod);
+            } else {
+              REXLOG_WARN("ForzaTech FM4 set_world({}) failed: {}", target_spec, werr);
+              loaded_world_spec_ = target_spec;
+            }
+          }
+          world_switch_in_flight_.store(false, std::memory_order_release);
+        });
+        return false;
+      }
+    }
+
+    uint32_t display_w = req.width;
+    uint32_t display_h = req.height;
+    uint32_t render_w = req.width;
+    uint32_t render_h = req.height;
+    bool pre_scaled = false;
+    if (compare_mode == 0u && cap_st == 0u) {
+      const uint32_t cw = REXCVAR_GET(crimson_native_target_width);
+      const uint32_t ch = REXCVAR_GET(crimson_native_target_height);
+      if (cw >= 320u && ch >= 180u) {
+        display_w = cw;
+        display_h = ch;
+      }
+      const uint32_t pct = std::clamp(REXCVAR_GET(crimson_native_render_scale_pct), 50u, 200u);
+      render_w = std::max(320u, ((display_w * pct) / 100u) & ~1u);
+      render_h = std::max(180u, ((display_h * pct) / 100u) & ~1u);
+      pre_scaled = (render_w != display_w || render_h != display_h);
+    }
+    if (!EnsureTargets(render_w, render_h)) return false;
+
+    const size_t slot = size_t(target_cursor_++ % kTargetCount);
+    RecordPayload& payload = payloads_[slot];
+    payload = {};
+    payload.self = this;
+    payload.target = targets_[slot];
+    payload.snap = snap;
+    payload.jitter_x = req.jitter_x;
+    payload.jitter_y = req.jitter_y;
+    const double dx = snap.eye_d[0] - prev_eye_d_[0];
+    const double dy = snap.eye_d[1] - prev_eye_d_[1];
+    const double dz = snap.eye_d[2] - prev_eye_d_[2];
+    const double d2 = dx * dx + dy * dy + dz * dz;
+    payload.camera_cut = !has_prev_eye_ || d2 > 100.0 || snap.is_showroom != prev_showroom_;
+    payload.exposure_reset =
+        !has_prev_eye_ || d2 > 10000.0 || snap.is_showroom != prev_showroom_;
+    prev_eye_d_[0] = snap.eye_d[0];
+    prev_eye_d_[1] = snap.eye_d[1];
+    prev_eye_d_[2] = snap.eye_d[2];
+    prev_showroom_ = snap.is_showroom;
+    has_prev_eye_ = true;
+
+    out = {};
+    out.active = true;
+    out.record_callback = &RecordCallbackThunk;
+    out.record_user = &payload;
+    out.color_image = reinterpret_cast<uint64_t>(targets_[slot].image);
+    out.color_view = reinterpret_cast<uint64_t>(targets_[slot].view);
+    out.render_width = render_w;
+    out.render_height = render_h;
+    out.display_width = display_w;
+    out.display_height = display_h;
+    out.pre_scaled_render = pre_scaled;
+    out.adapted_luminance = last_adapted_lum_.load(std::memory_order_relaxed);
+    out.near_plane = snap.near_plane;
+    out.far_plane = snap.far_plane;
+    out.fov_y = snap.fov_y;
+    out.jitter_x = req.jitter_x;
+    out.jitter_y = req.jitter_y;
+    out.cut = payload.camera_cut;
+    out.compare_mode = compare_mode;
+    out.compare_split = float(REXCVAR_GET(crimson_native_renderer_compare_split));
+
+    if (IsParityBundleConfigured() || IsParityTraceEnabled()) {
+      std::lock_guard plk(parity_snap_mutex_);
+      last_parity_snap_ = snap;
+      last_parity_compare_mode_ = compare_mode;
+      last_parity_render_w_ = render_w;
+      last_parity_render_h_ = render_h;
+      last_parity_seq_ = req.frame_sequence;
+      has_last_parity_snap_ = true;
+    }
+    return true;
+  }
+
+  void ExecuteRecord(void* vk_cmd, const RecordPayload& p) {
+    if (world_switch_in_flight_.load(std::memory_order_acquire)) return;
+    std::lock_guard cl(ctx_mutex_);
+    if (!ctx_ || !api_.record_frame) return;
+
+    if (p.exposure_reset && api_.reset_auto_exposure) {
+      api_.reset_auto_exposure(ctx_);
+    }
+
+    ShiftFrameDesc fd{};
+    fd.frame_seq = p.snap.seq;
+    std::memcpy(fd.view_proj_d, p.snap.view_proj_d, sizeof(fd.view_proj_d));
+    std::memcpy(fd.eye_d, p.snap.eye_d, sizeof(fd.eye_d));
+    fd.near_plane = p.snap.near_plane;
+    fd.far_plane = p.snap.far_plane;
+    fd.proj00 = p.snap.proj00;
+    fd.proj11 = p.snap.proj11;
+    if (p.target.width > 0u && p.target.height > 0u) {
+      fd.jitter_uv_x = p.jitter_x / float(p.target.width);
+      fd.jitter_uv_y = p.jitter_y / float(p.target.height);
+    }
+    fd.time_of_day_sec = p.snap.time_of_day_sec;
+    fd.tod_index = p.snap.tod_index;
+    fd.real_time_sec = p.snap.real_time_sec;
+    fd.dt_sec = p.snap.dt_sec;
+    fd.is_paused = p.snap.is_paused ? 1u : 0u;
+    fd.is_showroom = p.snap.is_showroom ? 1u : 0u;
+    fd.track_id = p.snap.track_id;
+    fd.game_mode = p.snap.game_mode;
+    fd.camera_mode = p.snap.camera_mode;
+    fd.gameplay_phase = p.snap.is_showroom ? SHIFT_GAMEPLAY_PHASE_SHOWROOM
+                                           : SHIFT_GAMEPLAY_PHASE_RACING;
+    fd.is_rewinding = p.snap.is_rewinding ? 1u : 0u;
+    fd.race_started = p.snap.race_started ? 1u : 0u;
+    fd.frame_flags = p.snap.frame_flags;
+    if (p.camera_cut) fd.post_fx_flags |= SHIFT_POST_FX_CAMERA_CUT;
+
+    if (p.snap.auth_lighting.valid) {
+      fd.auth_lighting = &p.snap.auth_lighting;
+    }
+    if ((p.snap.frame_flags & SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS) != 0u) {
+      fd.hidden_world_oid_count = static_cast<uint32_t>(p.snap.hidden_world_oids.size());
+      fd.hidden_world_oids =
+          p.snap.hidden_world_oids.empty() ? nullptr : p.snap.hidden_world_oids.data();
+      fd.hidden_world_oids_hash = p.snap.hidden_world_oids_hash;
+    }
+    if (p.snap.guest_smashables_authoritative) {
+      fd.guest_smashables_authoritative = 1u;
+      fd.smashable_body_count = static_cast<uint32_t>(p.snap.smashable_bodies.size());
+      fd.smashable_bodies =
+          p.snap.smashable_bodies.empty() ? nullptr : p.snap.smashable_bodies.data();
+    }
+    if (!p.snap.driving_line_vertices.empty()) {
+      fd.driving_line_vertex_count = static_cast<uint32_t>(p.snap.driving_line_vertices.size());
+      fd.driving_line_vertices = p.snap.driving_line_vertices.data();
+    }
+
+    ShiftRenderTargetDesc td{};
+    td.cmd = vk_cmd;
+    td.color_image = reinterpret_cast<ShiftVkObject>(p.target.image);
+    td.color_view = reinterpret_cast<ShiftVkObject>(p.target.view);
+    td.color_format = uint32_t(VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+    td.color_final_layout = uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    td.width = p.target.width;
+    td.height = p.target.height;
+
+    ShiftRenderFrameOutput info{};
+    char err[256]{};
+    if (api_.record_frame(ctx_, &fd, &td, &info, err, sizeof(err)) != 0) {
+      REXLOG_WARN("ForzaTech FM4 record_frame failed: {}", err);
+    } else if (info.adapted_luminance > 0.0f) {
+      last_adapted_lum_.store(info.adapted_luminance, std::memory_order_relaxed);
+    }
+  }
+
+  void OnFinishSwap(uint64_t seq) {
+    if (dual_cap_state_.load(std::memory_order_acquire) == 2u &&
+        seq >= dual_cap_target_seq_.load(std::memory_order_acquire)) {
+      dual_cap_state_.store(3u, std::memory_order_release);
+      dual_cap_cv_.notify_all();
+    }
+    if ((IsParityBundleConfigured() || IsParityTraceEnabled()) &&
+        !shutting_down_.load(std::memory_order_acquire)) {
+      std::filesystem::path bundle_dir;
+      std::string bundle_label;
+      const bool want_bundle =
+          IsParityBundleConfigured() && ConsumePendingBundleDir(seq, bundle_dir, bundle_label);
+      const bool want_trace = IsParityTraceEnabled();
+      if (want_bundle || want_trace) {
+        SceneSnapshot snap_copy{};
+        uint32_t cmp_mode = 0u, rw = 0u, rh = 0u;
+        bool has_snap = false;
+        {
+          std::lock_guard plk(parity_snap_mutex_);
+          if (has_last_parity_snap_ && (last_parity_seq_ == seq || want_bundle)) {
+            snap_copy = last_parity_snap_;
+            cmp_mode = last_parity_compare_mode_;
+            rw = last_parity_render_w_;
+            rh = last_parity_render_h_;
+            has_snap = true;
+          }
+        }
+        if (has_snap && snap_copy.valid_3d) {
+          GuestParityBundleInput gin{};
+          gin.frame_seq = seq;
+          gin.track_id = snap_copy.track_id;
+          gin.tod_index = snap_copy.tod_index;
+          gin.game_mode = snap_copy.game_mode;
+          gin.camera_mode = snap_copy.camera_mode;
+          gin.frame_flags = snap_copy.frame_flags;
+          gin.compare_mode = cmp_mode;
+          gin.render_w = rw;
+          gin.render_h = rh;
+          gin.valid_3d = snap_copy.valid_3d;
+          gin.is_paused = snap_copy.is_paused;
+          gin.is_rewinding = snap_copy.is_rewinding;
+          gin.is_showroom = snap_copy.is_showroom;
+          gin.race_started = snap_copy.race_started;
+          gin.time_of_day_sec = snap_copy.time_of_day_sec;
+          gin.real_time_sec = snap_copy.real_time_sec;
+          gin.near_plane = snap_copy.near_plane;
+          gin.far_plane = snap_copy.far_plane;
+          gin.fov_y = snap_copy.fov_y;
+          gin.proj00 = snap_copy.proj00;
+          gin.proj11 = snap_copy.proj11;
+          std::memcpy(gin.view_proj_d, snap_copy.view_proj_d, sizeof(gin.view_proj_d));
+          std::memcpy(gin.eye_d, snap_copy.eye_d, sizeof(gin.eye_d));
+          gin.auth_lighting = snap_copy.auth_lighting;
+          std::memcpy(gin.auth_c222_sky_scale, snap_copy.auth_c222_sky_scale,
+                      sizeof(gin.auth_c222_sky_scale));
+          std::memcpy(gin.auth_c223_road_spec, snap_copy.auth_c223_road_spec,
+                      sizeof(gin.auth_c223_road_spec));
+          std::memcpy(gin.auth_c247_dark_color, snap_copy.auth_c247_dark_color,
+                      sizeof(gin.auth_c247_dark_color));
+          std::memcpy(gin.auth_track_lightmap_params, snap_copy.auth_track_lightmap_params,
+                      sizeof(gin.auth_track_lightmap_params));
+          gin.auth_has_extended = snap_copy.auth_has_extended;
+          gin.driving_line_vertex_count =
+              static_cast<uint32_t>(snap_copy.driving_line_vertices.size());
+          gin.smashable_body_count = static_cast<uint32_t>(snap_copy.smashable_bodies.size());
+          gin.hidden_world_oid_count = static_cast<uint32_t>(snap_copy.hidden_world_oids.size());
+          gin.hidden_world_oids_hash = snap_copy.hidden_world_oids_hash;
+          gin.hidden_world_oids =
+              snap_copy.hidden_world_oids.empty() ? nullptr : snap_copy.hidden_world_oids.data();
+          gin.pvs_total_instances = snap_copy.pvs_total_instances;
+          gin.pvs_visible_instances = snap_copy.pvs_visible_instances;
+          gin.pvs_disturbed_coll_objs = snap_copy.pvs_disturbed_coll_objs;
+          std::memcpy(gin.pvs_active_zones, snap_copy.pvs_active_zones.data(),
+                      sizeof(gin.pvs_active_zones));
+          gin.world_spec = snap_copy.world_spec;
+
+          if (want_bundle) {
+            bool native_ok = false;
+            std::string native_err;
+            {
+              std::lock_guard cl(ctx_mutex_);
+              if (ctx_ && api_.dump_frame_manifest) {
+                char err[256]{};
+                const int32_t rc = api_.dump_frame_manifest(
+                    ctx_, bundle_dir.string().c_str(),
+                    SHIFT_PARITY_DUMP_MANIFEST | SHIFT_PARITY_DUMP_DEPTH, err, sizeof(err));
+                native_ok = (rc == 0);
+                if (!native_ok) native_err = err;
+              } else {
+                native_err = "shift_render_dump_frame_manifest unavailable";
+              }
+            }
+            WriteGuestParityBundleFiles(bundle_dir, bundle_label, gin, native_ok, native_err);
+          }
+          if (want_trace) {
+            ShiftParityManifestSummary sum{};
+            bool got_sum = false;
+            {
+              std::lock_guard cl(ctx_mutex_);
+              if (ctx_ && api_.get_parity_summary) {
+                got_sum = (api_.get_parity_summary(ctx_, &sum) == 0);
+              }
+            }
+            if (got_sum) AppendTemporalTraceRow(gin, sum);
+          }
+        }
+      }
+    }
+  }
+
+  std::mutex lifecycle_mutex_;
+  rex::system::IGraphicsSystem* graphics_system_ = nullptr;
+  MountConfig mount_{};
+  bool installed_ = false;
+  rex::system::NativeVulkanDeviceInfo vk_info_{};
+  std::atomic<bool> have_device_{false};
+  std::atomic<bool> shutting_down_{false};
+  std::atomic<bool> dll_loaded_{false};
+  std::atomic<bool> renderer_ready_{false};
+
+  RenderApi api_{};
+  std::atomic<bool> init_started_{false};
+  std::thread init_thread_;
+  std::atomic<bool> world_switch_in_flight_{false};
+  std::thread world_switch_thread_;
+  std::mutex ctx_mutex_;
+  ShiftRenderContext* ctx_ = nullptr;
+  std::string loaded_world_spec_;
+
+  PFN_vkCreateImage vk_create_image_ = nullptr;
+  PFN_vkDestroyImage vk_destroy_image_ = nullptr;
+  PFN_vkGetImageMemoryRequirements vk_get_mem_reqs_ = nullptr;
+  PFN_vkAllocateMemory vk_alloc_mem_ = nullptr;
+  PFN_vkFreeMemory vk_free_mem_ = nullptr;
+  PFN_vkBindImageMemory vk_bind_mem_ = nullptr;
+  PFN_vkCreateImageView vk_create_view_ = nullptr;
+  PFN_vkDestroyImageView vk_destroy_view_ = nullptr;
+  PFN_vkGetPhysicalDeviceMemoryProperties vk_get_phys_mem_props_ = nullptr;
+
+  std::mutex ring_mutex_;
+  SceneSnapshot ring_[kRingSize]{};
+  std::atomic<uint64_t> latest_ring_seq_{0u};
+  VkColorTarget targets_[kTargetCount]{};
+  RecordPayload payloads_[kTargetCount]{};
+  uint64_t target_cursor_ = 0u;
+
+  std::chrono::steady_clock::time_point start_time_{};
+  std::chrono::steady_clock::time_point last_time_{};
+  bool has_clock_ = false;
+  double prev_eye_d_[3]{};
+  bool has_prev_eye_ = false;
+  bool prev_showroom_ = false;
+  std::atomic<float> last_adapted_lum_{0.0f};
+
+  std::mutex dual_cap_mutex_;
+  std::condition_variable dual_cap_cv_;
+  std::atomic<uint32_t> dual_cap_state_{0u};
+  std::atomic<uint64_t> dual_cap_target_seq_{0u};
+  uint32_t dual_cap_warmup_left_ = 0u;
+  DualCaptureMeta dual_cap_meta_{};
+
+  std::mutex parity_snap_mutex_;
+  SceneSnapshot last_parity_snap_{};
+  uint32_t last_parity_compare_mode_ = 0u;
+  uint32_t last_parity_render_w_ = 0u;
+  uint32_t last_parity_render_h_ = 0u;
+  uint64_t last_parity_seq_ = 0u;
+  bool has_last_parity_snap_ = false;
+};
+
+BridgeImpl g_bridge;
+
+// Poll M3 guest-authoritative PVS, smashables, and driving line on main-camera track render.
+void PollM3WorldOidsFromGuest(rex::memory::Memory* mem, uint32_t track_addr, uint64_t seq) {
+  if (!mem || !track_addr) return;
+  auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+  auto rd_u16 = [mem](uint32_t a, uint16_t& v) { return SafeReadGuestU16(mem, a, v); };
+  auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
+  auto rd_f32 = [mem](uint32_t a, float& v) { return SafeReadGuestF32(mem, a, v); };
+
+  fm4_world_oids::Fm4TrackPvsSnapshot pvs{};
+  if (fm4_world_oids::ExtractFm4TrackPvsState(track_addr, rd_u32, rd_u16, rd_u8, pvs)) {
+    std::string ribbon;
+    uint64_t tgen = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      const std::string new_ribbon = FormatRibbonName(pvs.ribbon_index);
+      const bool track_changed =
+          (!pvs.track_name.empty() && pvs.track_name != g_observed_track) ||
+          new_ribbon != g_observed_ribbon;
+      if (track_changed) {
+        if (!pvs.track_name.empty()) g_observed_track = pvs.track_name;
+        g_observed_ribbon = new_ribbon;
+        g_observed_tod_index = pvs.tod_index;
+        ++g_observed_track_gen;
+        g_auth_lighting_store.ResetForTrackChange(g_observed_track_gen);
+        g_world_oids_store.ResetForTrackChange(g_observed_track_gen, g_observed_ribbon);
+      } else if (pvs.tod_index != g_observed_tod_index) {
+        g_observed_tod_index = pvs.tod_index;
+        g_auth_lighting_store.InvalidateForTodChange(pvs.tod_index);
+      }
+      ribbon = g_observed_ribbon;
+      tgen = g_observed_track_gen;
+    }
+    g_world_oids_store.PublishPvs(pvs, tgen, ribbon, seq);
+    static std::atomic<uint64_t> last_pvs_gen{0u};
+    if (last_pvs_gen.exchange(tgen, std::memory_order_relaxed) != tgen) {
+      REXLOG_INFO(
+          "FM4 M3 PVS published (gen={}, track={}, ribbon={}, tod={}, total_oids={}, vis_oids={}, "
+          "hidden_oids={}, active_zones=[{},{},{}])",
+          tgen, pvs.track_name, ribbon, pvs.tod_index, pvs.total_fpvs_oids, pvs.visible_oids,
+          pvs.pvs_hidden_oids.size(), pvs.active_zones[0], pvs.active_zones[1],
+          pvs.active_zones[2]);
+    }
+
+    const uint32_t race_sess = g_race_session_addr.load(std::memory_order_acquire);
+    if (race_sess) {
+      fm4_world_oids::Fm4CollObjSnapshot coll{};
+      if (fm4_world_oids::ExtractFm4WorldCollObjs(
+              race_sess, rd_u32, rd_u8, rd_f32, REXCVAR_GET(crimson_native_negate_world_z), coll)) {
+        g_world_oids_store.PublishCollObjs(coll, tgen, ribbon, seq);
+      }
+    }
+
+    uint32_t raceline_ptr = 0u;
+    if (SafeReadGuestU32(mem, fm4_world_oids::kRaceLineSingletonAddr, raceline_ptr) &&
+        raceline_ptr != 0u) {
+      std::vector<ShiftDrivingLineVertex> dl_verts;
+      if (fm4_world_oids::ExtractFm4DrivingLine(
+              raceline_ptr, rd_u32, rd_f32, REXCVAR_GET(crimson_native_negate_world_z), dl_verts)) {
+        g_world_oids_store.PublishDrivingLine(std::move(dl_verts), tgen, ribbon);
+      }
+    }
+  }
+}
+
+#endif  // CRIMSON_SHIFT_HAS_FORZATECH_RENDER
 
 }  // namespace
 
 void Install(rex::system::IGraphicsSystem* graphics_system, const MountConfig& mount) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.Install(graphics_system, mount);
+#else
   (void)graphics_system;
-  std::lock_guard lock(g_state.mutex);
-  g_state.mount = mount;
-  g_state.installed = true;
-  const std::string mode = REXCVAR_GET(crimson_native_renderer);
-  REXLOG_INFO("ForzaTech render bridge installed (FM4 TU4, mode={}, stage={}, game_root={})",
-              mode, REXCVAR_GET(crimson_native_renderer_bypass_stage),
-              mount.game_root.string());
-  diagnostics::RecordEvent("forzatech_bridge.installed",
-                           {{"mode", mode},
-                            {"bypass_stage",
-                             std::to_string(REXCVAR_GET(crimson_native_renderer_bypass_stage))},
-                            {"game_root", mount.game_root.string()}});
+  (void)mount;
+#endif
 }
 
 void Uninstall(rex::system::IGraphicsSystem* graphics_system) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.Uninstall(graphics_system);
+#else
   (void)graphics_system;
-  std::lock_guard lock(g_state.mutex);
-  UnloadDllLocked();
-  g_state.installed = false;
+#endif
 }
 
 void ObserveVdSwap(uint64_t source_frame_seq) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_vdswap_seq.store(source_frame_seq, std::memory_order_release);
+  g_bridge.PublishCurrentSceneSnapshot(source_frame_seq);
+#else
   OnVdSwapParity(source_frame_seq, false, false);
+#endif
 }
 
 void ObserveSimStepComplete(uint32_t pose_ring_addr, const uint8_t* base) {
@@ -159,9 +1512,17 @@ void ObserveCameraHandoff(uint32_t director_addr, const uint8_t* base) {
 }
 
 void ObserveTrackLoad(std::string_view track_name, std::string_view ribbon_name) {
-  std::lock_guard lock(g_state.mutex);
-  g_state.current_world.assign(track_name);
-  g_state.current_ribbon.assign(ribbon_name);
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  std::lock_guard lock(g_obs_mutex);
+  if (!track_name.empty()) g_observed_track.assign(track_name);
+  if (!ribbon_name.empty()) g_observed_ribbon.assign(ribbon_name);
+  ++g_observed_track_gen;
+  g_auth_lighting_store.ResetForTrackChange(g_observed_track_gen);
+  g_world_oids_store.ResetForTrackChange(g_observed_track_gen, g_observed_ribbon);
+#else
+  (void)track_name;
+  (void)ribbon_name;
+#endif
 }
 
 void ObserveCarDraw(uint32_t car_obj_addr, const uint8_t* base) {
@@ -169,10 +1530,20 @@ void ObserveCarDraw(uint32_t car_obj_addr, const uint8_t* base) {
   (void)base;
 }
 
-void ObserveRaceSession(uint32_t session_addr) { (void)session_addr; }
+void ObserveRaceSession(uint32_t session_addr) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_race_session_addr.store(session_addr, std::memory_order_release);
+#else
+  (void)session_addr;
+#endif
+}
 
 void ObserveGameMode(uint32_t game_mode) {
-  g_state.game_mode.store(game_mode, std::memory_order_relaxed);
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.game_mode_.store(game_mode, std::memory_order_relaxed);
+#else
+  (void)game_mode;
+#endif
 }
 
 void RequestParityBundle(std::string_view name) {
@@ -188,15 +1559,33 @@ bool ShouldSkipDirect3dDraw(uint32_t device, const uint8_t* base) {
 }
 
 void SetViewportAspectScale(float scale) { (void)scale; }
-void SetNarrowView(bool narrow) { g_state.narrow_view.store(narrow, std::memory_order_relaxed); }
+void SetNarrowView(bool narrow) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.narrow_view_.store(narrow, std::memory_order_relaxed);
+#else
+  (void)narrow;
+#endif
+}
 void SetGameViewActive(bool active) {
-  g_state.game_view_active.store(active, std::memory_order_relaxed);
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.game_view_active_.store(active, std::memory_order_relaxed);
+#else
+  (void)active;
+#endif
 }
 void SetMapViewActive(bool active) {
-  g_state.map_view_active.store(active, std::memory_order_relaxed);
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.map_view_active_.store(active, std::memory_order_relaxed);
+#else
+  (void)active;
+#endif
 }
 void SetPauseMenuOpen(bool open) {
-  g_state.pause_menu_open.store(open, std::memory_order_relaxed);
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.pause_menu_open_.store(open, std::memory_order_relaxed);
+#else
+  (void)open;
+#endif
 }
 
 void ObserveMovieOpened(std::string_view guest_path, bool skip_requested) {
@@ -208,13 +1597,19 @@ bool ConsumeNativeFmvFinished() { return false; }
 void CloseNativeFmv() {}
 
 bool IsDllLoaded() {
-  std::lock_guard lock(g_state.mutex);
-  return g_state.dll_loaded;
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.IsDllLoaded();
+#else
+  return false;
+#endif
 }
 
 bool IsNativeActive() {
-  std::lock_guard lock(g_state.mutex);
-  return g_state.renderer_ready && REXCVAR_GET(crimson_native_renderer) == "native";
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.IsNativeActive();
+#else
+  return false;
+#endif
 }
 
 bool IsNativeFullBypassActive() {
@@ -222,13 +1617,11 @@ bool IsNativeFullBypassActive() {
 }
 
 void GetF3TelemetrySnapshot(NativeF3TelemetrySnapshot& out) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.GetF3TelemetrySnapshot(out);
+#else
   out = {};
-  std::lock_guard lock(g_state.mutex);
-  out.dll_loaded = g_state.dll_loaded;
-  out.renderer_ready = g_state.renderer_ready;
-  out.bypass_stage = REXCVAR_GET(crimson_native_renderer_bypass_stage);
-  out.quality_preset = REXCVAR_GET(crimson_native_renderer_quality);
-  std::snprintf(out.world_spec, sizeof(out.world_spec), "%s", g_state.current_world.c_str());
+#endif
 }
 
 void NotifySaveDecrypted() {}
@@ -304,43 +1697,347 @@ void PublishGuestRaceStats(const GuestRaceStatsSnapshot& stats) { (void)stats; }
 void PublishGuestProfileSettings(const GuestProfileHudSettings& settings) { (void)settings; }
 
 bool BeginDualCapture(std::string* reason_out) {
-  if (!IsNativeActive()) {
-    if (reason_out) *reason_out = "Native ForzaTech renderer is inactive (Stage 0 Xenos mode)";
-    return false;
-  }
-  std::lock_guard lock(g_state.mutex);
-  g_state.dual_capture_active = true;
-  return true;
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.BeginDualCapture(reason_out);
+#else
+  if (reason_out) *reason_out = "ForzaTech render bridge disabled at build time";
+  return false;
+#endif
 }
 
 bool WaitForDualCaptureReady(DualCaptureMeta& out_meta, uint32_t timeout_ms) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.WaitForDualCaptureReady(out_meta, timeout_ms);
+#else
   (void)out_meta;
   (void)timeout_ms;
   return false;
+#endif
 }
 
 void EndDualCapture() {
-  std::lock_guard lock(g_state.mutex);
-  g_state.dual_capture_active = false;
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.EndDualCapture();
+#endif
 }
 
 bool IsDualCaptureActive() {
-  std::lock_guard lock(g_state.mutex);
-  return g_state.dual_capture_active;
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.IsDualCaptureActive();
+#else
+  return false;
+#endif
 }
 
 void GetNativeRenderUiSnapshot(NativeRenderUiSnapshot& out) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.GetNativeRenderUiSnapshot(out);
+#else
   out = {};
-  std::lock_guard lock(g_state.mutex);
-  out.dll_loaded = g_state.dll_loaded;
-  out.renderer_ready = g_state.renderer_ready;
-  out.native_active = IsNativeActive();
-  out.full_bypass = IsNativeFullBypassActive();
+#endif
 }
 
 void NotifyDebugOverlayVisible(bool visible) {
-  std::lock_guard lock(g_state.mutex);
-  g_state.debug_overlay_visible = visible;
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.debug_overlay_visible_.store(visible, std::memory_order_relaxed);
+#else
+  (void)visible;
+#endif
 }
 
 }  // namespace crimson::native_renderer::forzatech_bridge
+
+// ---------------------------------------------------------------------------
+// Read-Only FM4 TU v4 Guest Observer Hooks (M2 Lighting + M3 PVS/Smashables)
+// Every hook calls the original TU4 function unconditionally (ZERO elision).
+// ---------------------------------------------------------------------------
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+
+extern "C" REX_FUNC(__imp__sub_8295E448);  // CTrackPresentation::Render (alt/vtable 0x822804C0)
+extern "C" REX_FUNC(__imp__sub_823147E8);  // CTrackPresentation::Render (primary main-view)
+extern "C" REX_FUNC(__imp__sub_823339F0);  // lighting.main_const_uploader
+extern "C" REX_FUNC(__imp__sub_82931408);  // CTrackPresentation::LoadTrack
+extern "C" REX_FUNC(__imp__sub_826E0E78);  // CRaceSession::LoadCollObjs
+
+namespace crimson::native_renderer::forzatech_bridge {
+namespace {
+
+void ObserveTrackRenderEntry(uint32_t track_addr, uint32_t view_addr, uint32_t render_flags,
+                             bool check_fog_mask, bool& out_is_main_lighting,
+                             uint32_t& out_tod_idx) {
+  out_is_main_lighting = false;
+  out_tod_idx = 0u;
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (!mem || !track_addr || !view_addr) return;
+
+  uint32_t pass_type = 0u;
+  if (!SafeReadGuestU32(mem, view_addr + Fm4LightingLayout::kViewPassTypeOfs, pass_type) ||
+      pass_type < Fm4LightingLayout::kViewPassMainCamera) {
+    return;
+  }
+  g_active_track_addr.store(track_addr, std::memory_order_release);
+  (void)SafeReadGuestU32(mem, track_addr + Fm4LightingLayout::kTrackTodIndexOfs, out_tod_idx);
+
+  float v_mat[16]{}, p_mat[16]{};
+  if (SafeReadGuestMat4(mem, view_addr + 80u, v_mat) &&
+      SafeReadGuestMat4(mem, view_addr + 208u, p_mat)) {
+    std::lock_guard clk(g_obs_cam.mtx);
+    std::memcpy(g_obs_cam.view_mat, v_mat, sizeof(v_mat));
+    std::memcpy(g_obs_cam.proj_mat, p_mat, sizeof(p_mat));
+    g_obs_cam.frame_stamp = g_vdswap_seq.load(std::memory_order_acquire);
+    const bool first_cam = !g_obs_cam.valid;
+    g_obs_cam.valid = true;
+    if (first_cam) {
+      REXLOG_INFO(
+          "FM4 main camera observed (pass={}, flags=0x{:X}, v_row0=[{:.3f},{:.3f},{:.3f}], "
+          "p0={:.3f}, p5={:.3f}, p10={:.4f}, p14={:.4f})",
+          pass_type, render_flags, v_mat[0], v_mat[4], v_mat[8], p_mat[0], p_mat[5], p_mat[10],
+          p_mat[14]);
+    }
+  }
+  PollM3WorldOidsFromGuest(mem, track_addr, g_vdswap_seq.load(std::memory_order_acquire));
+  out_is_main_lighting = !check_fog_mask || ((render_flags & 0x33u) != 0u);
+}
+
+void CaptureM2AuthLightingAfterRender(uint32_t track_addr, uint32_t render_ctx_ofs,
+                                      uint32_t tod_idx) {
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (!mem || !track_addr) return;
+
+  const uint32_t render_ctx_addr = track_addr + render_ctx_ofs;
+  if (!GuestRangeReadable(mem, render_ctx_addr, Fm4LightingLayout::kCtxMinSize)) return;
+  const auto* ctx_bytes = mem->TranslateVirtual<const uint8_t*>(render_ctx_addr);
+
+  // Read live c240 (shad_color) from D3DDevice VS constants (+5760) uploaded by sub_823339F0.
+  const uint8_t* c240_bytes = nullptr;
+  uint32_t d3d_dev = 0u;
+  if (SafeReadGuestU32(mem, render_ctx_addr + Fm4LightingLayout::kCtxD3DDevicePtrOfs, d3d_dev) &&
+      d3d_dev != 0u &&
+      GuestRangeReadable(mem, d3d_dev + Fm4LightingLayout::kD3DDeviceVsC240Ofs, 16u)) {
+    c240_bytes =
+        mem->TranslateVirtual<const uint8_t*>(d3d_dev + Fm4LightingLayout::kD3DDeviceVsC240Ofs);
+  }
+
+  uint64_t tgen = 0u;
+  {
+    std::lock_guard olk(g_obs_mutex);
+    tgen = g_observed_track_gen;
+  }
+
+  Fm4ObservedAuthLighting obs{};
+  if (ExtractFm4AuthLightingFromRenderCtx(ctx_bytes, Fm4LightingLayout::kCtxMinSize, c240_bytes,
+                                          c240_bytes ? 16u : 0u, tod_idx, false, obs)) {
+    obs.track_addr = track_addr;
+    obs.ctx_addr = render_ctx_addr;
+    auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+    auto rd_f32 = [mem](uint32_t a, float& v) { return SafeReadGuestF32(mem, a, v); };
+    if (ExtractFm4TrackShL1(track_addr, rd_u32, rd_f32, obs.state.sh_l1_r, obs.state.sh_l1_g,
+                            obs.state.sh_l1_b)) {
+      obs.state.has_sh_l1 = 1u;
+      obs.has_sh_l1 = true;
+    }
+    if (g_auth_lighting_store.Publish(obs, tgen, g_vdswap_seq.load(std::memory_order_acquire))) {
+      static std::atomic<uint64_t> last_logged_gen{0u};
+      if (last_logged_gen.exchange(tgen, std::memory_order_relaxed) != tgen) {
+        REXLOG_INFO(
+            "FM4 M2 AuthLighting published (gen={}, tod={}, has_sh_l1={}, "
+            "sun_dir=[{:.3f},{:.3f},{:.3f}], sun_col=[{:.3f},{:.3f},{:.3f}], "
+            "amb=[{:.3f},{:.3f},{:.3f}], fog=[near={:.1f}, dens={:.5f}], "
+            "c247=[{:.3f},{:.3f},{:.3f}])",
+            tgen, obs.tod_index, obs.has_sh_l1 ? 1 : 0, obs.state.sun_dir[0], obs.state.sun_dir[1],
+            obs.state.sun_dir[2], obs.state.sun_color[0], obs.state.sun_color[1],
+            obs.state.sun_color[2], obs.state.amb_color[0], obs.state.amb_color[1],
+            obs.state.amb_color[2], obs.state.fog_consts[0], obs.state.fog_consts[3],
+            obs.state.v2_lightmap_col1[0], obs.state.v2_lightmap_col1[1],
+            obs.state.v2_lightmap_col1[2]);
+      }
+    }
+  } else {
+    static std::atomic<uint64_t> last_rej_gen{0u};
+    if (last_rej_gen.exchange(tgen, std::memory_order_relaxed) != tgen) {
+      float sd[4]{}, sc[4]{}, fc[4]{}, c247[4]{};
+      detail::ReadBeF32x4(ctx_bytes, Fm4LightingLayout::kCtxSunDirC250, sd);
+      detail::ReadBeF32x4(ctx_bytes, Fm4LightingLayout::kCtxSunColorC251, sc);
+      detail::ReadBeF32x4(ctx_bytes, Fm4LightingLayout::kCtxFogConstsC241, fc);
+      detail::ReadBeF32x4(ctx_bytes, Fm4LightingLayout::kCtxV2LightmapCol1C247, c247);
+      REXLOG_WARN(
+          "FM4 M2 AuthLighting rejected (gen={}, ctx=0x{:08X}, sun_dir=[{:.3f},{:.3f},{:.3f}], "
+          "sun_col=[{:.3f},{:.3f},{:.3f}], fog=[{:.3f},{:.5f}], c247=[{:.3f},{:.3f},{:.3f}])",
+          tgen, render_ctx_addr, sd[0], sd[1], sd[2], sc[0], sc[1], sc[2], fc[0], fc[3], c247[0],
+          c247[1], c247[2]);
+    }
+  }
+}
+
+}  // namespace
+}  // namespace crimson::native_renderer::forzatech_bridge
+
+extern "C" REX_FUNC(sub_8295E448) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t track_addr = ctx.r3.u32;
+  bool is_main_lighting = false;
+  uint32_t tod_idx = 0u;
+  ObserveTrackRenderEntry(track_addr, ctx.r8.u32, 0x33u, false, is_main_lighting, tod_idx);
+
+  const uint32_t prev_track = g_tl_main_track_addr;
+  const uint32_t prev_tod = g_tl_main_tod_index;
+  const bool prev_main = g_tl_main_camera_pass;
+  if (is_main_lighting) {
+    g_tl_main_track_addr = track_addr;
+    g_tl_main_tod_index = tod_idx;
+    g_tl_main_camera_pass = true;
+  }
+  __imp__sub_8295E448(ctx, base);
+  if (is_main_lighting) {
+    CaptureM2AuthLightingAfterRender(track_addr, Fm4LightingLayout::kTrackAltRenderCtxOfs,
+                                     tod_idx);
+  }
+  g_tl_main_track_addr = prev_track;
+  g_tl_main_tod_index = prev_tod;
+  g_tl_main_camera_pass = prev_main;
+}
+
+extern "C" REX_FUNC(sub_823147E8) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t track_addr = ctx.r3.u32;
+  bool is_main_lighting = false;
+  uint32_t tod_idx = 0u;
+  ObserveTrackRenderEntry(track_addr, ctx.r9.u32, ctx.r7.u32, true, is_main_lighting, tod_idx);
+
+  const uint32_t prev_track = g_tl_main_track_addr;
+  const uint32_t prev_tod = g_tl_main_tod_index;
+  const bool prev_main = g_tl_main_camera_pass;
+  if (is_main_lighting) {
+    g_tl_main_track_addr = track_addr;
+    g_tl_main_tod_index = tod_idx;
+    g_tl_main_camera_pass = true;
+  }
+  __imp__sub_823147E8(ctx, base);
+  if (is_main_lighting) {
+    CaptureM2AuthLightingAfterRender(track_addr, Fm4LightingLayout::kTrackPrimaryRenderCtxOfs,
+                                     tod_idx);
+  }
+  g_tl_main_track_addr = prev_track;
+  g_tl_main_tod_index = prev_tod;
+  g_tl_main_camera_pass = prev_main;
+}
+
+extern "C" REX_FUNC(sub_823339F0) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  if (g_tl_main_camera_pass) {
+    const uint32_t render_ctx_addr = ctx.r3.u32;
+    const uint32_t blk_addr = ctx.r4.u32;
+    auto* ks = rex::system::kernel_state();
+    auto* mem = ks ? ks->memory() : nullptr;
+    if (mem && render_ctx_addr &&
+        GuestRangeReadable(mem, render_ctx_addr, Fm4LightingLayout::kCtxMinSize)) {
+      const auto* ctx_bytes = mem->TranslateVirtual<const uint8_t*>(render_ctx_addr);
+      const uint8_t* blk_bytes =
+          (blk_addr && GuestRangeReadable(mem, blk_addr, Fm4LightingLayout::kBlkMinSize))
+              ? mem->TranslateVirtual<const uint8_t*>(blk_addr)
+              : nullptr;
+
+      Fm4ObservedAuthLighting obs{};
+      if (ExtractFm4AuthLightingFromRenderCtx(
+              ctx_bytes, Fm4LightingLayout::kCtxMinSize, blk_bytes,
+              blk_bytes ? Fm4LightingLayout::kBlkMinSize : 0u, g_tl_main_tod_index, false, obs)) {
+        obs.track_addr = g_tl_main_track_addr;
+        obs.ctx_addr = render_ctx_addr;
+        // Attach per-ribbon L1 .sh probe grid coefficients if present.
+        if (g_tl_main_track_addr) {
+          auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+          auto rd_f32 = [mem](uint32_t a, float& v) { return SafeReadGuestF32(mem, a, v); };
+          if (ExtractFm4TrackShL1(g_tl_main_track_addr, rd_u32, rd_f32, obs.state.sh_l1_r,
+                                  obs.state.sh_l1_g, obs.state.sh_l1_b)) {
+            obs.state.has_sh_l1 = 1u;
+            obs.has_sh_l1 = true;
+          }
+        }
+        uint64_t tgen = 0u;
+        {
+          std::lock_guard olk(g_obs_mutex);
+          tgen = g_observed_track_gen;
+        }
+        if (g_auth_lighting_store.Publish(obs, tgen, g_vdswap_seq.load(std::memory_order_acquire))) {
+          static std::atomic<uint64_t> last_logged_gen{0u};
+          if (last_logged_gen.exchange(tgen, std::memory_order_relaxed) != tgen) {
+            REXLOG_INFO(
+                "FM4 M2 AuthLighting published (gen={}, tod={}, has_sh_l1={}, sun_dir=[{:.2f},{:.2f},{:.2f}], "
+                "fog=[near={:.1f}, dens={:.5f}], c247=[{:.2f},{:.2f},{:.2f}])",
+                tgen, obs.tod_index, obs.has_sh_l1 ? 1 : 0, obs.state.sun_dir[0],
+                obs.state.sun_dir[1], obs.state.sun_dir[2], obs.state.fog_consts[0],
+                obs.state.fog_consts[3], obs.state.v2_lightmap_col1[0],
+                obs.state.v2_lightmap_col1[1], obs.state.v2_lightmap_col1[2]);
+          }
+        }
+      } else {
+        uint64_t tgen = 0u;
+        {
+          std::lock_guard olk(g_obs_mutex);
+          tgen = g_observed_track_gen;
+        }
+        static std::atomic<uint64_t> last_rej_gen{0u};
+        if (last_rej_gen.exchange(tgen, std::memory_order_relaxed) != tgen) {
+          float sd[4]{}, sc[4]{}, fc[4]{}, c247[4]{}, c240[4]{};
+          detail::ReadBeF32x4(ctx_bytes, Fm4LightingLayout::kCtxSunDirC250, sd);
+          detail::ReadBeF32x4(ctx_bytes, Fm4LightingLayout::kCtxSunColorC251, sc);
+          detail::ReadBeF32x4(ctx_bytes, Fm4LightingLayout::kCtxFogConstsC241, fc);
+          detail::ReadBeF32x4(ctx_bytes, Fm4LightingLayout::kCtxV2LightmapCol1C247, c247);
+          if (blk_bytes) detail::ReadBeF32x4(blk_bytes, Fm4LightingLayout::kBlkShadColorC240, c240);
+          REXLOG_WARN(
+              "FM4 M2 AuthLighting rejected (gen={}, ctx=0x{:08X}, blk=0x{:08X}, "
+              "sun_dir=[{:.3f},{:.3f},{:.3f}], sun_col=[{:.3f},{:.3f},{:.3f}], "
+              "fog=[{:.3f},{:.3f},{:.3f},{:.5f}], c247=[{:.3f},{:.3f},{:.3f}], "
+              "c240=[{:.3f},{:.3f},{:.3f}])",
+              tgen, render_ctx_addr, blk_addr, sd[0], sd[1], sd[2], sc[0], sc[1], sc[2], fc[0],
+              fc[1], fc[2], fc[3], c247[0], c247[1], c247[2], c240[0], c240[1], c240[2]);
+        }
+      }
+    }
+  }
+  __imp__sub_823339F0(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_82931408) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t track_addr = ctx.r3.u32;
+  __imp__sub_82931408(ctx, base);
+
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (mem && track_addr) {
+    auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+    auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
+    std::string track_name;
+    (void)fm4_world_oids::ReadGuestStdString(track_addr + fm4_world_oids::kTrackNameStringOfs,
+                                             rd_u32, rd_u8, track_name);
+    uint32_t ribbon_idx = 0u, tod_idx = 0u;
+    (void)SafeReadGuestU32(mem, track_addr + fm4_world_oids::kTrackRibbonIndexOfs, ribbon_idx);
+    (void)SafeReadGuestU32(mem, track_addr + fm4_world_oids::kTrackTodIndexOfs, tod_idx);
+
+    if (!track_name.empty()) {
+      std::lock_guard olk(g_obs_mutex);
+      g_observed_track = track_name;
+      g_observed_ribbon = FormatRibbonName(ribbon_idx < 64u ? ribbon_idx : 0u);
+      g_observed_tod_index = (tod_idx < 32u) ? tod_idx : 0u;
+      ++g_observed_track_gen;
+      g_auth_lighting_store.ResetForTrackChange(g_observed_track_gen);
+      g_world_oids_store.ResetForTrackChange(g_observed_track_gen, g_observed_ribbon);
+      REXLOG_INFO("FM4 CTrackPresentation::LoadTrack observed: track={} ribbon={} tod={} gen={}",
+                  g_observed_track, g_observed_ribbon, g_observed_tod_index, g_observed_track_gen);
+    }
+  }
+}
+
+extern "C" REX_FUNC(sub_826E0E78) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t session_addr = ctx.r3.u32;
+  __imp__sub_826E0E78(ctx, base);
+  if (session_addr) {
+    g_race_session_addr.store(session_addr, std::memory_order_release);
+  }
+}
+
+#endif  // CRIMSON_SHIFT_HAS_FORZATECH_RENDER

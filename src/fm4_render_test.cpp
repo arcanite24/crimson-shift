@@ -41,6 +41,7 @@
 
 #include "diagnostics.h"
 #include "guest_native/guest_native.h"
+#include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "ui4_screen_logger.h"
 
 REXCVAR_DEFINE_STRING(fm4_render_test_script, "", "Crimson Shift",
@@ -964,6 +965,7 @@ bool ObserveOutput(const rex::system::NativeGuestOutputRenderContext& context) {
       (g_test.clock_hz ? frame >= g_test.captures[g_test.next_capture].frame
                        : sequence == g_test.captures[g_test.next_capture].frame + 1)) {
     auto& capture = g_test.captures[g_test.next_capture];
+    crimson::native_renderer::forzatech_bridge::RequestParityBundle(capture.name);
     capture.trigger_output_frame = context.frame_sequence;
     capture.presenter = context.presenter;
     rex::perf::TraceCriticalPath(

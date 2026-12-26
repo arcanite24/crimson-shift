@@ -65,3 +65,31 @@ ui4_get_root_active_screen = { address = "0x82986868", confidence = "confirmed",
 ui4_get_leaf_active_screen = { address = "0x829868C0", confidence = "confirmed", source = "fm4.gpr" }
 hud_scene_ps_bloom_tonemap = { hash = "E97AA211B556A9B3", confidence = "confirmed", source = "default_tu4.bin FXL XXH3_64bits" }
 hud_scene_ps_bloom_tonemap_vignette = { hash = "9CDA139F232A8A73", confidence = "confirmed", source = "default_tu4.bin FXL XXH3_64bits" }
+
+# Verified Wave 2 M2 (Lighting/IBL/SH/Multi-TOD) TU v4 symbols
+lighting_main_const_uploader = { address = "0x823339F0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+lighting_per_draw_matrices = { address = "0x823654F8", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+lighting_track_render_main = { address = "0x8295E448", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+lighting_track_render_alt = { address = "0x823147E8", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+lighting_car_const_upload = { address = "0x828ECA80", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+lighting_track_load_settings = { address = "0x8292ACC0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+lighting_track_load_cubemap = { address = "0x8292B2A8", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+lighting_track_load_sh = { address = "0x82931BC0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+lighting_sh_grid_deserialize = { address = "0x82930EB8", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+
+# Verified Wave 2 M3 (FPVS 0x1B/.pvspatch PVS, Smashables, Driving Line) TU v4 symbols
+pvs_track_load = { address = "0x82931408", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+pvs_deserialize_pvs = { address = "0x82899B20", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+pvs_deserialize_patch = { address = "0x8289A210", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+pvs_apply_patch = { address = "0x82898F80", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+pvs_update_zones = { address = "0x829308A0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+pvs_cull_and_submit = { address = "0x82930BC0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+pvs_query_helper = { address = "0x82930410", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+smash_race_load_collobjs = { address = "0x826E0E78", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+smash_world_man_ctor = { address = "0x8246B858", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+smash_game_man_ctor = { address = "0x8241C788", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+smash_world_coll_obj_ctor = { address = "0x824671F0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+smash_game_coll_obj_ctor = { address = "0x824258C8", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+raceline_render_data_singleton = { address = "0x82DC6610", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+raceline_render_data_ctor = { address = "0x8244DD10", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+raceline_render_submit = { address = "0x822F19A0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }

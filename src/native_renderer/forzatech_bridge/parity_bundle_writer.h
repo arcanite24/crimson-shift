@@ -15,6 +15,7 @@ namespace crimson::native_renderer::forzatech_bridge {
 struct GuestParityBundleInput {
   uint64_t frame_seq = 0u;
   uint32_t track_id = 0u;
+  uint32_t tod_index = 0u;
   uint32_t game_mode = 0u;
   uint32_t camera_mode = 0u;
   uint32_t frame_flags = 0u;

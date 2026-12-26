@@ -308,9 +308,10 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
       b, sizeof(b),
       "{\n"
       "  \"schema_version\": 1,\n"
-      "  \"title\": \"fm3\",\n"
+      "  \"title\": \"fm4\",\n"
       "  \"frame_seq\": %llu,\n"
       "  \"track_id\": %u,\n"
+      "  \"tod_index\": %u,\n"
       "  \"game_mode\": %u,\n"
       "  \"camera_mode\": %u,\n"
       "  \"frame_flags\": %u,\n"
@@ -323,7 +324,8 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
       "  \"real_time_sec\": %.6g,\n"
       "  \"tunnel_blend\": %.6g,\n"
       "  \"world_spec\": ",
-      static_cast<unsigned long long>(in.frame_seq), in.track_id, in.game_mode, in.camera_mode,
+      static_cast<unsigned long long>(in.frame_seq), in.track_id, in.tod_index, in.game_mode,
+      in.camera_mode,
       in.frame_flags, in.is_paused ? "true" : "false", in.is_rewinding ? "true" : "false",
       in.is_showroom ? "true" : "false", in.race_started ? "true" : "false",
       in.pure_driving_stage4 ? "true" : "false", in.time_of_day_sec, in.real_time_sec,
