@@ -60,10 +60,17 @@ void RecordSummary();
 uint64_t HashGuestCode(const uint8_t* code, uint32_t size);
 
 using NativeAudioPullFn = int (*)(void* user, float* out_interleaved_lr, int frames);
+void InstallAudioFrameSource();
 void SetNativeFmvAudioSource(NativeAudioPullFn fn, void* user);
 bool IsNativeFmvAudioActive();
 void SetNativeAudioEngineSource(NativeAudioPullFn fn, void* user);
 bool IsNativeAudioEngineActive();
+void SetNativeDrivingAudioActive(bool active);
+bool IsNativeDrivingAudioActive();
+float GetGuestVoDuckScalar();
+bool IsGuestAudioPaused();
+bool IsAutoVistaAudioActive();
+bool IsDlcVoBankLoaded();
 int32_t GetGuestRadioStation(int32_t* out_off_index = nullptr);
 void SetGuestVoPassthroughActive(bool active);
 bool IsGuestVoPassthroughActive();

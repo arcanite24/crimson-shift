@@ -46,6 +46,27 @@ inline bool ShouldDrawNativeHud(uint32_t compare_mode, bool dual_capture_active,
          pure_driving_stage4 && !req_has_hud;
 }
 
+// Pure Stage 4 HUD composite suppression policy: skips Xenos Stage 3 HUD
+// compositing whenever the host UI is open or Native Stage 4 owns the HUD in
+// normal gameplay (compare_mode == 0), while keeping Xenos HUD intact for
+// lockstep compare=1..5 and hybrid Stage 3 overlays (Pause/Rewind/Pre-Event).
+inline bool ComputeSkipHudComposite(uint32_t compare_mode, bool host_ui_open, bool draw_native_hud,
+                                    bool separate_hud_overlay) {
+  if (host_ui_open) return true;
+  if (compare_mode != 0u) return false;
+  return draw_native_hud || separate_hud_overlay;
+}
+
+// Pure ShiftFrameDesc::hud_only_diff_mode policy:
+//   1 = compare=4 HUD-only transmittance diff pass
+//   2 = suppress HUD inside scene record_frame (separate_hud_overlay draws crisp post-upscale HUD)
+//   0 = normal Stage 4 HUD inside record_frame (including compare=5 lockstep SBS)
+inline uint8_t ResolveHudOnlyDiffMode(uint32_t compare_mode, bool separate_hud_overlay) {
+  if (compare_mode == 4u) return 1u;
+  if (separate_hud_overlay) return 2u;
+  return 0u;
+}
+
 inline bool ShouldCloseNativeFmv(bool native_finished, bool valid_3d_active,
                                  bool guest_poll_seen, uint64_t now_ns,
                                  uint64_t last_guest_poll_ns,

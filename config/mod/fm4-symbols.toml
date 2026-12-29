@@ -142,3 +142,30 @@ anim_model_pres_set_matrix = { address = "0x8294E890", confidence = "confirmed",
 anim_model_pres_render = { address = "0x82951CA0", confidence = "confirmed", source = "generated TU4 PPC (vtbl slot 13)" }
 anim_model_pres_dtor = { address = "0x8294FC08", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (vtbl slot 0)" }
 anim_model_pres_ref_dtor = { address = "0x8295CA68", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (Ref vtbl slot 0)" }
+
+# Verified Wave 4 M6 (947_HUD, Scoring, Race Rules, Rivals, Top Gear Bowling, Autocross, 3-2-1) TU v4 symbols
+game_config_singleton = { address = "0x82DC383C", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CGameConfig* +444 SRaceRulesConfig: +576 subtype, +580 total_laps, +588 mode)" }
+scoring_manager_singleton = { address = "0x82DC3844", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CScoringManager*: +596 type, +597 keep_clean, +784/+788 IScoringMetric* vec)" }
+scoring_find_for_car = { address = "0x824A47B8", confidence = "confirmed", source = "generated TU4 PPC (CScoringManager::FindForCar)" }
+scoring_metric_factory = { address = "0x824A2C40", confidence = "confirmed", source = "generated TU4 PPC (8 IScoringMetric subclasses)" }
+scoring_metric_base_vtbl = { address = "0x8202254C", confidence = "confirmed", source = "generated TU4 PPC (IScoringMetric / CCarScore base)" }
+scoring_metric_base_ctor = { address = "0x824A1AE8", confidence = "confirmed", source = "generated TU4 PPC (IScoringMetric ctor)" }
+scoring_end_cond_num_laps_ctor = { address = "0x8247F5C0", confidence = "confirmed", source = "generated TU4 PPC (CNumLapsEndCondition: +4 total_laps, +8 is_p2p)" }
+scoring_end_cond_autocross_ctor = { address = "0x8247EE80", confidence = "confirmed", source = "generated TU4 PPC (CAutocrossEndCondition)" }
+mode_bowling_autocross_select = { address = "0x826DEA68", confidence = "confirmed", source = "generated TU4 PPC (Top Gear Bowling / Autocross mode selector)" }
+hud_c321_singleton = { address = "0x82DDB27C", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (C321Component* vtbl 0x820031B4: +8 dur, +16 elapsed, +24 frozen)" }
+hud_c321_vtbl = { address = "0x820031B4", confidence = "confirmed", source = "generated TU4 PPC (C321Component)" }
+hud_c321_get_remaining = { address = "0x822A2C28", confidence = "confirmed", source = "generated TU4 PPC (C321Component::GetRemaining)" }
+
+# Verified Wave 4 M7 (Native ForzaTech Audio, Selective CAudioEngine Isolation, Droppable-Only Throttle, Autovista/DLC VO) TU v4 symbols
+audio_engine_singleton = { address = "0x82DC3868", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CAudioEngine* vtbl 0x82007D7C: +913 paused, +1368 MenuSoundFX, +1396..+1468 20 gains incl. +1432 gameActiveAero, +1592 live VO duck)" }
+audio_engine_vtbl = { address = "0x82007D7C", confidence = "confirmed", source = "generated TU4 PPC (CAudioEngine)" }
+audio_engine_update = { address = "0x822B87A0", confidence = "confirmed", source = "generated TU4 PPC (CAudioEngine::Update)" }
+audio_mgr_deferred_singleton = { address = "0x82DC4278", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CAudioManagerDeferred* +12 CAudioManager*)" }
+audio_mgr_deferred_update = { address = "0x82387418", confidence = "confirmed", source = "generated TU4 PPC (CAudioManagerDeferred::Update, r8=0 droppable)" }
+audio_mgr_deferred_undroppable = { address = "0x823A6610", confidence = "confirmed", source = "generated TU4 PPC (CAudioManagerDeferred::UndroppableUpdate, r8=1 NEVER throttle)" }
+car_audio_deferred_update = { address = "0x82351BB0", confidence = "confirmed", source = "generated TU4 PPC (CCarAudioDeferred::Update, r8=0 droppable)" }
+car_audio_deferred_undroppable = { address = "0x82A819D0", confidence = "confirmed", source = "generated TU4 PPC (CCarAudioDeferred::UndroppableUpdate, r8=1 NEVER throttle)" }
+car_audio_deferred_mute = { address = "0x82A81900", confidence = "confirmed", source = "generated TU4 PPC (CCarAudioDeferred::Mute, r8=1 NEVER throttle)" }
+audio_load_autovista_project = { address = "0x823CAE18", confidence = "confirmed", source = "generated TU4 PPC (CAudioManager::LoadAutoVistaProject, Clarkson VO & Autovista car banks)" }
+audio_load_vo_bank_dlc = { address = "0x823C3308", confidence = "confirmed", source = "generated TU4 PPC (loads Game:\\Media\\Audio\\VO\\EN\\VO_DLC.fev)" }

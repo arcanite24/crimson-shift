@@ -18,6 +18,12 @@ target_compile_definitions(fm4_symbols_tests PRIVATE
 )
 add_test(NAME fm4_symbols_tests COMMAND fm4_symbols_tests)
 
+add_executable(fm4_audio_m7_tests
+    fm4_audio_m7_tests.cpp
+)
+target_include_directories(fm4_audio_m7_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME fm4_audio_m7_tests COMMAND fm4_audio_m7_tests)
+
 if(CRIMSON_SHIFT_HAS_FORZATECH_RENDER)
     add_executable(fm4_auth_lighting_tests
         fm4_auth_lighting_tests.cpp
@@ -54,4 +60,13 @@ if(CRIMSON_SHIFT_HAS_FORZATECH_RENDER)
         "${CRIMSON_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include"
     )
     add_test(NAME fm4_vfx_m5_tests COMMAND fm4_vfx_m5_tests)
+
+    add_executable(fm4_hud_m6_tests
+        fm4_hud_m6_tests.cpp
+    )
+    target_include_directories(fm4_hud_m6_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/src"
+        "${CRIMSON_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include"
+    )
+    add_test(NAME fm4_hud_m6_tests COMMAND fm4_hud_m6_tests)
 endif()

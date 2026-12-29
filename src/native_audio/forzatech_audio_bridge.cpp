@@ -1,15 +1,38 @@
-// Crimson Shift - Native ForzaTech FMOD/XMA2 audio bridge (Wave 0A Stage 0 spine).
+// Crimson Shift - Guest-Authoritative Native ForzaTech FMOD/XMA2 Audio Bridge (Wave 4 M7).
 //
-// Starts disabled (`crimson_native_audio = false`) during Stage 0 Xenos bring-up;
-// wired to shift_forzatech_audio.dll (ABI v7, SHIFT_TITLE_FM4) in Wave 1/4 (M7).
+// Dynamically loads `shift_forzatech_audio.dll` (ABI v10, SHIFT_TITLE_FM4, game_id="fm4"),
+// mounts Disc 1 + Disc 2 + TU4 + DLC banks asynchronously so boot never stalls, registers a
+// lock-free 48 kHz stereo pull callback with `guest_native::SetNativeAudioEngineSource`, and
+// drives `ShiftAudioVehicleFrame` (incl. wheels[4], active_aero_deploy, engine_damage, camera),
+// `ShiftAudioOtherCar[12]`, world acoustics (rejecting UI thumbnail studios), snapshot modes,
+// live guest VO ducking (`CAudioEngine + 1592`), and guest-state collision/landing triggers.
 
 #include "native_audio/forzatech_audio_bridge.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
+
+#include "guest_native/guest_native.h"
+#include "native_audio/fm4_audio_policy.h"
 
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
 #include <shift/forzatech_audio_api.h>
@@ -25,65 +48,561 @@ REXCVAR_DEFINE_STRING(crimson_native_audio_dll, "", "Crimson Native Audio",
 namespace crimson::native_audio::forzatech_audio_bridge {
 namespace {
 
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+
+constexpr uint32_t kShiftTitleFm4 = 4u;
+
+struct AudioApi {
+  using CreateFn = int32_t (*)(uint32_t, ShiftAudioContext**, char*, size_t);
+  using DestroyFn = void (*)(ShiftAudioContext*);
+  using MountFn = int32_t (*)(ShiftAudioContext*, const ShiftAudioMountDesc*, char*, size_t);
+  using SetWorldFn = int32_t (*)(ShiftAudioContext*, const char*, const char*, const float[3]);
+  using SwapCarFn = int32_t (*)(ShiftAudioContext*, const char*, double, double, uint8_t, uint8_t,
+                                char*, size_t);
+  using PushVehicleFn = void (*)(ShiftAudioContext*, const ShiftAudioVehicleFrame*);
+  using PushOtherCarsFn = void (*)(ShiftAudioContext*, const ShiftAudioOtherCar*, uint32_t);
+  using SetSnapshotFn = void (*)(ShiftAudioContext*, uint32_t);
+  using SetHomespaceFn = void (*)(ShiftAudioContext*, int32_t);
+  using SetRewindingFn = void (*)(ShiftAudioContext*, uint8_t);
+  using SetDialogDuckFn = void (*)(ShiftAudioContext*, uint8_t);
+  using SetAmbienceFn = void (*)(ShiftAudioContext*, float, float, float, float);
+  using TriggerCollFn = void (*)(ShiftAudioContext*, float, const float[3], uint8_t, uint8_t,
+                                 int16_t, const char*);
+  using TriggerLandFn = void (*)(ShiftAudioContext*, float, float, const float[3], uint8_t);
+  using PlayUiEventFn = void (*)(ShiftAudioContext*, const char*, const char*, float);
+  using TriggerVoFn = void (*)(ShiftAudioContext*, const char*, uint8_t, int32_t);
+  using RadioPressFn = void (*)(ShiftAudioContext*, int32_t);
+  using RenderStereoFn = int32_t (*)(ShiftAudioContext*, float*, int32_t);
+  using GetStatsFn = int32_t (*)(ShiftAudioContext*, ShiftAudioStats*);
+
+  CreateFn create = nullptr;
+  DestroyFn destroy = nullptr;
+  MountFn mount_and_open = nullptr;
+  SetWorldFn set_world = nullptr;
+  SwapCarFn swap_car = nullptr;
+  PushVehicleFn push_vehicle_frame = nullptr;
+  PushOtherCarsFn push_other_cars = nullptr;
+  SetSnapshotFn set_snapshot_mode = nullptr;
+  SetHomespaceFn set_homespace_mode = nullptr;
+  SetRewindingFn set_rewinding = nullptr;
+  SetDialogDuckFn set_dialog_ducking = nullptr;
+  SetAmbienceFn set_ambience_state = nullptr;
+  TriggerCollFn trigger_collision = nullptr;
+  TriggerLandFn trigger_landing = nullptr;
+  PlayUiEventFn play_ui_event = nullptr;
+  TriggerVoFn trigger_vo = nullptr;
+  RadioPressFn radio_press = nullptr;
+  RenderStereoFn render_stereo = nullptr;
+  GetStatsFn get_stats = nullptr;
+};
+
 struct AudioBridgeState {
   std::mutex mutex;
   MountConfig mount;
   bool installed = false;
-  bool ready = false;
+  std::atomic<bool> shutting_down{false};
+  std::atomic<bool> ready{false};
+  std::atomic<bool> driving_active{false};
+#if defined(_WIN32)
+  HMODULE dll = nullptr;
+#endif
+  AudioApi api{};
+  ShiftAudioContext* ctx = nullptr;
+  std::thread init_thread;
+
+  std::string current_world;
+  std::string current_ribbon;
+  std::string current_car;
+  uint32_t last_snapshot_mode = 99u;
+  int32_t last_homespace_mode = -1;
+  uint8_t last_rewinding = 2u;
+  uint8_t last_dialog_duck = 2u;
 };
 
 AudioBridgeState g_audio;
 
+std::filesystem::path ResolveAudioDllPath() {
+  const std::string override_path = REXCVAR_GET(crimson_native_audio_dll);
+  if (!override_path.empty()) return std::filesystem::path(override_path);
+#if defined(_WIN32)
+  wchar_t exe_buf[MAX_PATH]{};
+  const DWORD n = GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
+  if (n > 0u && n < MAX_PATH) {
+    const auto beside = std::filesystem::path(exe_buf).parent_path() / "shift_forzatech_audio.dll";
+    if (std::filesystem::exists(beside)) return beside;
+  }
+#endif
+  return std::filesystem::path("shift_forzatech_audio.dll");
+}
+
+std::filesystem::path ResolveFm4TuPath(const std::filesystem::path& tu_root) {
+  if (tu_root.empty()) return {};
+  if (std::filesystem::is_regular_file(tu_root)) return tu_root;
+  const auto mz = tu_root / "media.zip";
+  if (std::filesystem::is_regular_file(mz)) return mz;
+  return tu_root;
+}
+
+std::filesystem::path ResolveFm4Disc2Path(const std::filesystem::path& disc2) {
+  if (disc2.empty()) return {};
+  if (std::filesystem::exists(disc2)) return disc2;
+  return {};
+}
+
+bool LoadAudioApi(const std::filesystem::path& path) {
+#if defined(_WIN32)
+  g_audio.dll = LoadLibraryW(path.wstring().c_str());
+  if (!g_audio.dll) {
+    REXLOG_WARN("FM4 M7 audio: failed to load '{}' (err={})", path.string(), GetLastError());
+    return false;
+  }
+  auto sym = [&](const char* name) -> FARPROC { return GetProcAddress(g_audio.dll, name); };
+  g_audio.api.create = reinterpret_cast<AudioApi::CreateFn>(sym("shift_audio_create"));
+  g_audio.api.destroy = reinterpret_cast<AudioApi::DestroyFn>(sym("shift_audio_destroy"));
+  g_audio.api.mount_and_open =
+      reinterpret_cast<AudioApi::MountFn>(sym("shift_audio_mount_and_open"));
+  g_audio.api.set_world = reinterpret_cast<AudioApi::SetWorldFn>(sym("shift_audio_set_world"));
+  g_audio.api.swap_car = reinterpret_cast<AudioApi::SwapCarFn>(sym("shift_audio_swap_car"));
+  g_audio.api.push_vehicle_frame =
+      reinterpret_cast<AudioApi::PushVehicleFn>(sym("shift_audio_push_vehicle_frame"));
+  g_audio.api.push_other_cars =
+      reinterpret_cast<AudioApi::PushOtherCarsFn>(sym("shift_audio_push_other_cars"));
+  g_audio.api.set_snapshot_mode =
+      reinterpret_cast<AudioApi::SetSnapshotFn>(sym("shift_audio_set_snapshot_mode"));
+  g_audio.api.set_homespace_mode =
+      reinterpret_cast<AudioApi::SetHomespaceFn>(sym("shift_audio_set_homespace_mode"));
+  g_audio.api.set_rewinding =
+      reinterpret_cast<AudioApi::SetRewindingFn>(sym("shift_audio_set_rewinding"));
+  g_audio.api.set_dialog_ducking =
+      reinterpret_cast<AudioApi::SetDialogDuckFn>(sym("shift_audio_set_dialog_ducking"));
+  g_audio.api.set_ambience_state =
+      reinterpret_cast<AudioApi::SetAmbienceFn>(sym("shift_audio_set_ambience_state"));
+  g_audio.api.trigger_collision =
+      reinterpret_cast<AudioApi::TriggerCollFn>(sym("shift_audio_trigger_collision"));
+  g_audio.api.trigger_landing =
+      reinterpret_cast<AudioApi::TriggerLandFn>(sym("shift_audio_trigger_landing"));
+  g_audio.api.play_ui_event =
+      reinterpret_cast<AudioApi::PlayUiEventFn>(sym("shift_audio_play_ui_event"));
+  g_audio.api.trigger_vo = reinterpret_cast<AudioApi::TriggerVoFn>(sym("shift_audio_trigger_vo"));
+  g_audio.api.radio_press =
+      reinterpret_cast<AudioApi::RadioPressFn>(sym("shift_audio_radio_press"));
+  g_audio.api.render_stereo =
+      reinterpret_cast<AudioApi::RenderStereoFn>(sym("shift_audio_render_stereo"));
+  g_audio.api.get_stats = reinterpret_cast<AudioApi::GetStatsFn>(sym("shift_audio_get_stats"));
+  return g_audio.api.create && g_audio.api.destroy && g_audio.api.mount_and_open &&
+         g_audio.api.render_stereo;
+#else
+  (void)path;
+  return false;
+#endif
+}
+
+int PullNativeStereo(void* /*user*/, float* out_interleaved_lr, int frames) {
+  if (!g_audio.ready.load(std::memory_order_acquire) || !g_audio.ctx || !g_audio.api.render_stereo ||
+      !out_interleaved_lr || frames <= 0) {
+    return 0;
+  }
+  return int(g_audio.api.render_stereo(g_audio.ctx, out_interleaved_lr, int32_t(frames)));
+}
+
+void MountAudioWorker(MountConfig mount) {
+  const auto dll_path = ResolveAudioDllPath();
+  if (!LoadAudioApi(dll_path)) return;
+
+  char err[256]{};
+  ShiftAudioContext* ctx = nullptr;
+  if (g_audio.api.create(SHIFT_FORZATECH_AUDIO_ABI_VERSION, &ctx, err, sizeof(err)) != 0 || !ctx) {
+    REXLOG_WARN("FM4 M7 shift_audio_create(ABI v{}) failed: {}", SHIFT_FORZATECH_AUDIO_ABI_VERSION,
+                err);
+    return;
+  }
+  if (g_audio.shutting_down.load(std::memory_order_acquire)) {
+    g_audio.api.destroy(ctx);
+    return;
+  }
+
+  const std::string game_root_s = mount.game_root.string();
+  const std::string tu_s = ResolveFm4TuPath(mount.tu_path).string();
+  const std::string dlc_s = mount.dlc_dir.string();
+  const std::string disc2_s = ResolveFm4Disc2Path(mount.disc2_path).string();
+  const std::string cache_s = mount.cache_dir.string();
+  std::vector<std::string> mod_strs;
+  for (const auto& r : mount.mod_roots) mod_strs.push_back(r.string());
+
+  ShiftAudioMountDesc desc{};
+  desc.abi_version = SHIFT_FORZATECH_AUDIO_ABI_VERSION;
+  desc.sample_rate = 48000u;
+  desc.game_root = game_root_s.c_str();
+  desc.tu_path = tu_s.empty() ? nullptr : tu_s.c_str();
+  desc.dlc_dir = dlc_s.empty() ? nullptr : dlc_s.c_str();
+  desc.cache_dir = cache_s.empty() ? nullptr : cache_s.c_str();
+  desc.world_name = "Alps";
+  desc.game_id = "fm4";
+  desc.initial_car_media = "FOR_Ka_11";
+  desc.idle_rpm = 850.0;
+  desc.redline_rpm = 7000.0;
+  desc.title_id = kShiftTitleFm4;
+  desc.disc2_path = disc2_s.empty() ? nullptr : disc2_s.c_str();
+  desc.mod_root_count =
+      static_cast<uint32_t>(std::min<size_t>(mod_strs.size(), SHIFT_AUDIO_MAX_EXTRA_ROOTS));
+  for (uint32_t i = 0u; i < desc.mod_root_count; ++i) {
+    desc.mod_roots[i] = mod_strs[i].c_str();
+  }
+
+  if (g_audio.api.mount_and_open(ctx, &desc, err, sizeof(err)) != 0) {
+    REXLOG_WARN("FM4 M7 shift_audio_mount_and_open failed: {}", err);
+    g_audio.api.destroy(ctx);
+    return;
+  }
+  if (g_audio.shutting_down.load(std::memory_order_acquire)) {
+    g_audio.api.destroy(ctx);
+    return;
+  }
+
+  {
+    std::lock_guard lk(g_audio.mutex);
+    g_audio.ctx = ctx;
+    g_audio.current_world = "Alps";
+    g_audio.current_car = "FOR_Ka_11";
+  }
+  g_audio.ready.store(true, std::memory_order_release);
+  guest_native::SetNativeAudioEngineSource(&PullNativeStereo, nullptr);
+  REXLOG_INFO("FM4 M7 native audio ready (ABI v{}, SHIFT_TITLE_FM4, dll='{}', tu='{}', disc2='{}')",
+              SHIFT_FORZATECH_AUDIO_ABI_VERSION, dll_path.string(), tu_s, disc2_s);
+}
+
+#else
+
+struct AudioBridgeState {
+  std::mutex mutex;
+  MountConfig mount;
+  bool installed = false;
+  std::atomic<bool> ready{false};
+  std::atomic<bool> driving_active{false};
+};
+AudioBridgeState g_audio;
+
+#endif
+
 }  // namespace
 
 void Install(const MountConfig& mount) {
+  // Always install the audio HostFrameSource so post-mix WAV capture (`crimson_audio_dump_wav`)
+  // works for BOTH Xenos baseline and Native Audio runs!
+  guest_native::InstallAudioFrameSource();
+
   std::lock_guard lock(g_audio.mutex);
   g_audio.mount = mount;
   g_audio.installed = true;
-  g_audio.ready = false;
-  REXLOG_INFO("ForzaTech audio bridge installed (FM4 TU4, enabled={})",
-              REXCVAR_GET(crimson_native_audio));
+  g_audio.ready.store(false, std::memory_order_release);
+  g_audio.driving_active.store(false, std::memory_order_release);
+  guest_native::SetNativeDrivingAudioActive(false);
+
+  const bool enabled = REXCVAR_GET(crimson_native_audio);
+  REXLOG_INFO("ForzaTech audio bridge installed (FM4 TU4, enabled={})", enabled);
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (enabled) {
+    g_audio.shutting_down.store(false, std::memory_order_release);
+    if (g_audio.init_thread.joinable()) g_audio.init_thread.join();
+    g_audio.init_thread = std::thread(MountAudioWorker, mount);
+  }
+#endif
 }
 
 void Uninstall() {
+  guest_native::SetNativeDrivingAudioActive(false);
+  guest_native::SetNativeAudioEngineSource(nullptr, nullptr);
+  guest_native::FlushAudioDumpWav();
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  g_audio.shutting_down.store(true, std::memory_order_release);
+  g_audio.ready.store(false, std::memory_order_release);
+  g_audio.driving_active.store(false, std::memory_order_release);
+  if (g_audio.init_thread.joinable()) g_audio.init_thread.join();
+  ShiftAudioContext* ctx = nullptr;
+  {
+    std::lock_guard lock(g_audio.mutex);
+    ctx = g_audio.ctx;
+    g_audio.ctx = nullptr;
+    g_audio.installed = false;
+  }
+  if (ctx && g_audio.api.destroy) {
+    g_audio.api.destroy(ctx);
+  }
+#if defined(_WIN32)
+  if (g_audio.dll) {
+    FreeLibrary(g_audio.dll);
+    g_audio.dll = nullptr;
+  }
+#endif
+  g_audio.api = {};
+#else
   std::lock_guard lock(g_audio.mutex);
   g_audio.installed = false;
-  g_audio.ready = false;
+  g_audio.ready.store(false, std::memory_order_release);
+#endif
 }
 
-void UpdateFromGuestScene(const DrivingAudioInput& input) { (void)input; }
+void UpdateFromGuestScene(const DrivingAudioInput& input) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire)) {
+    guest_native::SetNativeDrivingAudioActive(false);
+    return;
+  }
+  std::lock_guard lock(g_audio.mutex);
+  if (!g_audio.ctx) {
+    guest_native::SetNativeDrivingAudioActive(false);
+    return;
+  }
+
+  const bool drive_now = input.valid_driving && !input.car_media.empty();
+  g_audio.driving_active.store(drive_now, std::memory_order_release);
+  guest_native::SetNativeDrivingAudioActive(drive_now);
+
+  // Sync world (strictly rejecting UI thumbnail studios so thumbnail renders never kill audio!).
+  if (!input.world_name.empty() && fm4_audio::ShouldAllowAudioWorldSwitch(input.world_name) &&
+      (input.world_name != g_audio.current_world || input.ribbon_name != g_audio.current_ribbon)) {
+    if (g_audio.api.set_world) {
+      g_audio.api.set_world(g_audio.ctx, input.world_name.c_str(),
+                            input.ribbon_name.empty() ? nullptr : input.ribbon_name.c_str(),
+                            input.position);
+      g_audio.current_world = input.world_name;
+      g_audio.current_ribbon = input.ribbon_name;
+      REXLOG_INFO("FM4 M7 audio world switched -> {}/{}", g_audio.current_world,
+                  g_audio.current_ribbon);
+    }
+  }
+
+  // Sync Homespace / Autovista mode.
+  const bool is_homespace = (input.world_name.find("Homespace") != std::string::npos ||
+                             input.world_name.find("HomeSpace") != std::string::npos ||
+                             input.world_name.find("AutoVista") != std::string::npos);
+  const int32_t hs_mode =
+      is_homespace ? (guest_native::IsAutoVistaAudioActive() ? 2 : 1) : 0;
+  if (g_audio.api.set_homespace_mode && hs_mode != g_audio.last_homespace_mode) {
+    g_audio.api.set_homespace_mode(g_audio.ctx, hs_mode);
+    g_audio.last_homespace_mode = hs_mode;
+  }
+
+  // Sync Snapshot mode (Race / Paused / Rewind / UI).
+  uint32_t snap_mode = SHIFT_AUDIO_SNAP_UI_EXTERIOR;
+  if (input.is_rewinding) {
+    snap_mode = SHIFT_AUDIO_SNAP_REWIND;
+  } else if (input.is_paused) {
+    snap_mode = SHIFT_AUDIO_SNAP_PAUSED;
+  } else if (drive_now) {
+    snap_mode = SHIFT_AUDIO_SNAP_RACE;
+  } else if (is_homespace) {
+    snap_mode = SHIFT_AUDIO_SNAP_UI_INTERIOR;
+  }
+  if (g_audio.api.set_snapshot_mode && snap_mode != g_audio.last_snapshot_mode) {
+    g_audio.api.set_snapshot_mode(g_audio.ctx, snap_mode);
+    g_audio.last_snapshot_mode = snap_mode;
+  }
+
+  const uint8_t rew = input.is_rewinding ? 1u : 0u;
+  if (g_audio.api.set_rewinding && rew != g_audio.last_rewinding) {
+    g_audio.api.set_rewinding(g_audio.ctx, rew);
+    g_audio.last_rewinding = rew;
+  }
+
+  const uint8_t duck =
+      (input.vo_ducking || guest_native::GetGuestVoDuckScalar() < 0.92f) ? 1u : 0u;
+  if (g_audio.api.set_dialog_ducking && duck != g_audio.last_dialog_duck) {
+    g_audio.api.set_dialog_ducking(g_audio.ctx, duck);
+    g_audio.last_dialog_duck = duck;
+  }
+
+  if (!drive_now) return;
+
+  // Swap player car bank when player car changes.
+  if (input.car_media != g_audio.current_car && g_audio.api.swap_car) {
+    char err[256]{};
+    const double idle = (input.idle_rpm > 300.0) ? input.idle_rpm : 850.0;
+    const double red = (input.redline_rpm > 2000.0) ? input.redline_rpm : 7500.0;
+    if (g_audio.api.swap_car(g_audio.ctx, input.car_media.c_str(), idle, red,
+                             input.has_turbo ? 1u : 0u, input.has_supercharger ? 1u : 0u, err,
+                             sizeof(err)) == 0) {
+      g_audio.current_car = input.car_media;
+      REXLOG_INFO("FM4 M7 audio car bank swapped -> '{}' (idle={:.0f}, redline={:.0f})",
+                  g_audio.current_car, idle, red);
+    } else {
+      REXLOG_WARN("FM4 M7 shift_audio_swap_car('{}') failed: {}", input.car_media, err);
+      g_audio.current_car = input.car_media;
+    }
+  }
+
+  if (g_audio.api.push_vehicle_frame) {
+    ShiftAudioVehicleFrame vf{};
+    for (int k = 0; k < 3; ++k) {
+      vf.position[k] = input.position[k];
+      vf.velocity[k] = input.velocity[k];
+      vf.right[k] = input.right[k];
+      vf.forward[k] = input.forward[k];
+      vf.camera_position[k] = input.camera_position[k];
+      vf.camera_right[k] = input.camera_right[k];
+      vf.camera_forward[k] = input.camera_forward[k];
+    }
+    vf.has_camera_pose = input.has_camera_pose ? 1u : 0u;
+    vf.rpm = input.rpm;
+    vf.idle_rpm = (input.idle_rpm > 300.0) ? input.idle_rpm : 850.0;
+    vf.redline_rpm = (input.redline_rpm > 2000.0) ? input.redline_rpm : 7500.0;
+    vf.throttle = input.throttle;
+    vf.speed_mps = input.speed_mps;
+    vf.gear = input.gear;
+    vf.shifting = input.shifting ? 1u : 0u;
+    vf.has_turbo = input.has_turbo ? 1u : 0u;
+    vf.has_supercharger = input.has_supercharger ? 1u : 0u;
+    vf.in_race = input.in_race ? 1u : 0u;
+    vf.is_paused = input.is_paused ? 1u : 0u;
+    vf.is_cockpit = input.is_cockpit ? 1u : 0u;
+    vf.camera_view = input.camera_view;
+    vf.is_electric = input.is_electric ? 1u : 0u;
+    vf.time_of_day_hours = input.time_of_day_sec / 3600.0f;
+    vf.engine_damage = input.engine_damage;
+    vf.drivetrain_damage = input.drivetrain_damage;
+    vf.active_aero_deploy = input.active_aero_deploy;
+    vf.turbo_psi = input.turbo_psi;
+    vf.turbo_norm_rpm = input.turbo_norm_rpm;
+    vf.supercharger_norm_rpm = input.supercharger_norm_rpm;
+    vf.clutch_pos = input.clutch_pos;
+    vf.gear_ratio = input.gear_ratio;
+    vf.top_speed_mph = input.top_speed_mph;
+    vf.bov_open = input.bov_open ? 1u : 0u;
+    vf.sc_is_centrifugal = input.sc_is_centrifugal ? 1u : 0u;
+    for (int w = 0; w < 4; ++w) {
+      vf.wheels[w].slip_ratio = input.wheels[w].slip_ratio;
+      vf.wheels[w].slip_angle = input.wheels[w].slip_angle;
+      vf.wheels[w].wheel_rpm = input.wheels[w].wheel_rpm;
+      vf.wheels[w].load = input.wheels[w].load;
+      vf.wheels[w].surface_index = input.wheels[w].surface_index;
+      vf.wheels[w].surface_group = input.wheels[w].surface_group;
+      vf.wheels[w].contact = input.wheels[w].contact;
+      vf.wheels[w].bottom_out_force = input.wheels[w].bottom_out_force;
+      vf.wheels[w].susp_vel = input.wheels[w].susp_vel;
+    }
+    g_audio.api.push_vehicle_frame(g_audio.ctx, &vf);
+  }
+
+  if (g_audio.api.push_other_cars) {
+    const uint32_t count = static_cast<uint32_t>(std::min<size_t>(input.other_cars.size(), 12u));
+    ShiftAudioOtherCar others[12]{};
+    for (uint32_t i = 0u; i < count; ++i) {
+      const auto& src = input.other_cars[i];
+      auto& dst = others[i];
+      dst.car_id = src.car_id;
+      for (int k = 0; k < 3; ++k) {
+        dst.position[k] = src.position[k];
+        dst.velocity[k] = src.velocity[k];
+      }
+      dst.rpm = src.rpm;
+      dst.speed_mph = src.speed_mph;
+      dst.throttle = src.throttle;
+      dst.slip = src.slip;
+      dst.is_traffic = src.is_traffic;
+      dst.archetype = src.archetype;
+      dst.surface_group = src.surface_group;
+      std::memcpy(dst.media_name, src.media_name, sizeof(dst.media_name));
+      dst.media_name[sizeof(dst.media_name) - 1u] = '\0';
+      dst.idle_rpm = src.idle_rpm;
+      dst.redline_rpm = src.redline_rpm;
+    }
+    g_audio.api.push_other_cars(g_audio.ctx, others, count);
+  }
+
+  if (g_audio.api.set_ambience_state) {
+    g_audio.api.set_ambience_state(g_audio.ctx, input.in_race ? 1.0f : 0.0f,
+                                   input.pre_event ? 1.0f : 0.0f, input.is_cockpit ? 1.0f : 0.0f,
+                                   input.in_race ? 0.65f : 0.25f);
+  }
+#else
+  (void)input;
+#endif
+}
+
 void SetWorld(const char* world_name, const char* ribbon_name, const float spawn_pos[3]) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!world_name || !fm4_audio::ShouldAllowAudioWorldSwitch(world_name)) return;
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (!g_audio.ctx || !g_audio.api.set_world) return;
+  g_audio.api.set_world(g_audio.ctx, world_name, ribbon_name, spawn_pos);
+  g_audio.current_world = world_name;
+  g_audio.current_ribbon = ribbon_name ? ribbon_name : "";
+#else
   (void)world_name;
   (void)ribbon_name;
   (void)spawn_pos;
+#endif
 }
-void NotifyNotDriving() {}
+
+void NotifyNotDriving() {
+  g_audio.driving_active.store(false, std::memory_order_release);
+  guest_native::SetNativeDrivingAudioActive(false);
+}
+
 void PlayUiEvent(const char* play_name, const char* scene, float gain) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!play_name || !g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.play_ui_event) {
+    g_audio.api.play_ui_event(g_audio.ctx, play_name, scene, gain);
+  }
+#else
   (void)play_name;
   (void)scene;
   (void)gain;
+#endif
 }
+
 void TriggerVo(const char* trigger_id, bool interrupt, int32_t variant) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!trigger_id || !g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.trigger_vo) {
+    g_audio.api.trigger_vo(g_audio.ctx, trigger_id, interrupt ? 1u : 0u, variant);
+  }
+#else
   (void)trigger_id;
   (void)interrupt;
   (void)variant;
+#endif
 }
+
 void TriggerCollision(float rel_speed_mps, const float pos[3], bool is_car_on_car, bool is_break,
                       int16_t surface_type_index, const char* prop_stem) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.trigger_collision) {
+    g_audio.api.trigger_collision(g_audio.ctx, rel_speed_mps, pos, is_car_on_car ? 1u : 0u,
+                                  is_break ? 1u : 0u, surface_type_index, prop_stem);
+  }
+#else
   (void)rel_speed_mps;
   (void)pos;
   (void)is_car_on_car;
   (void)is_break;
   (void)surface_type_index;
   (void)prop_stem;
+#endif
 }
+
 void TriggerLanding(float impact_speed_mps, float air_time_s, const float pos[3],
                     uint8_t surface_hint) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.trigger_landing) {
+    g_audio.api.trigger_landing(g_audio.ctx, impact_speed_mps, air_time_s, pos, surface_hint);
+  }
+#else
   (void)impact_speed_mps;
   (void)air_time_s;
   (void)pos;
   (void)surface_hint;
+#endif
 }
+
 void TriggerFreeroamStinger(uint32_t kind) { (void)kind; }
 void PushShowcase(const ShowcaseAudioInput& showcase) { (void)showcase; }
 void TriggerFirework(float dist_m, float pan_lr, float gain) {
@@ -91,25 +610,49 @@ void TriggerFirework(float dist_m, float pan_lr, float gain) {
   (void)pan_lr;
   (void)gain;
 }
+
 bool GetRadioHudSnapshot(RadioHudSnapshot& out) {
   out = {};
   return false;
 }
+
 void GetAudioDebugUiSnapshot(AudioDebugUiSnapshot& out) {
   out = {};
-  std::lock_guard lock(g_audio.mutex);
   out.enabled = REXCVAR_GET(crimson_native_audio);
-  out.ready = g_audio.ready;
-  out.active = g_audio.ready && out.enabled;
+  out.ready = g_audio.ready.load(std::memory_order_acquire);
+  out.active = out.ready && out.enabled && g_audio.driving_active.load(std::memory_order_acquire);
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (out.ready) {
+    std::lock_guard lock(g_audio.mutex);
+    if (g_audio.ctx && g_audio.api.get_stats) {
+      ShiftAudioStats st{};
+      if (g_audio.api.get_stats(g_audio.ctx, &st) == 0) {
+        out.has_stats = true;
+        out.blocks_rendered = st.blocks_rendered;
+        out.peak = st.peak;
+        out.avg_block_ms = float(st.avg_block_ms);
+        std::memcpy(out.active_car, st.active_car, sizeof(out.active_car));
+        std::memcpy(out.now_playing, st.now_playing,
+                    std::min(sizeof(out.now_playing), sizeof(st.now_playing)));
+      }
+    }
+  }
+#endif
 }
-void PressRadioFromUi(int dir) { (void)dir; }
-bool IsReady() {
+
+void PressRadioFromUi(int dir) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
   std::lock_guard lock(g_audio.mutex);
-  return g_audio.ready;
+  if (g_audio.ctx && g_audio.api.radio_press) g_audio.api.radio_press(g_audio.ctx, int32_t(dir));
+#else
+  (void)dir;
+#endif
 }
+
+bool IsReady() { return g_audio.ready.load(std::memory_order_acquire); }
 bool IsActive() {
-  std::lock_guard lock(g_audio.mutex);
-  return g_audio.ready && REXCVAR_GET(crimson_native_audio);
+  return g_audio.ready.load(std::memory_order_acquire) && REXCVAR_GET(crimson_native_audio);
 }
 
 }  // namespace crimson::native_audio::forzatech_audio_bridge
