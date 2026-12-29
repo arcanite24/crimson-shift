@@ -169,3 +169,14 @@ car_audio_deferred_undroppable = { address = "0x82A819D0", confidence = "confirm
 car_audio_deferred_mute = { address = "0x82A81900", confidence = "confirmed", source = "generated TU4 PPC (CCarAudioDeferred::Mute, r8=1 NEVER throttle)" }
 audio_load_autovista_project = { address = "0x823CAE18", confidence = "confirmed", source = "generated TU4 PPC (CAudioManager::LoadAutoVistaProject, Clarkson VO & Autovista car banks)" }
 audio_load_vo_bank_dlc = { address = "0x823C3308", confidence = "confirmed", source = "generated TU4 PPC (loads Game:\\Media\\Audio\\VO\\EN\\VO_DLC.fev)" }
+
+# Verified Wave 5 M8 (Stage 4 Zero-Xenos Direct-Draw & DynamicRenderSettings Bypass) TU v4 symbols
+d3d_draw_emitter_0 = { address = "0x823102C8", confidence = "confirmed", source = "generated TU4 PPC (D3DDevice* r3, PM4_DRAW_INDX/IB, void return, 0 caller r3 reads)" }
+d3d_draw_emitter_1 = { address = "0x82310B30", confidence = "confirmed", source = "generated TU4 PPC (D3DDevice* r3, PM4_DRAW_INDX, void return, 0 caller r3 reads)" }
+d3d_draw_indexed_vertices = { address = "0x8233A718", confidence = "confirmed", source = "generated TU4 PPC (D3DDevice* r3, PM4_DRAW_INDX, 22 callers, 0 caller r3 reads)" }
+d3d_draw_emitter_3 = { address = "0x82370E10", confidence = "confirmed", source = "generated TU4 PPC (D3DDevice* r3, PM4_DRAW_INDX, void return, 0 caller r3 reads)" }
+d3d_draw_emitter_4 = { address = "0x826E90F0", confidence = "confirmed", source = "generated TU4 PPC (D3DDevice* r3, PM4_DRAW_INDX, void return, 0 caller r3 reads)" }
+dyn_render_scenario_ctor = { address = "0x828F18F0", confidence = "confirmed", source = "generated TU4 PPC (embeds EnvMapFrequencyScale +336 id=29 & SkipShadowMapUnlessCockpit +376 id=34)" }
+dyn_render_control_table = { address = "0x82D59FE0", confidence = "confirmed", source = "default_tu4.bin (36-entry uint32_t offset table in sub_828EA810; bitset at +36/+40)" }
+dyn_render_env_map_vtbl = { address = "0x8214ECE4", confidence = "confirmed", source = "default_tu4.bin (RenderEnvMapFrequencyScaleControl vtable, float at +4)" }
+dyn_render_skip_shadow_vtbl = { address = "0x8214EDB4", confidence = "confirmed", source = "default_tu4.bin (SkipShadowMapUnlessCockpitControl vtable, bool at +4)" }

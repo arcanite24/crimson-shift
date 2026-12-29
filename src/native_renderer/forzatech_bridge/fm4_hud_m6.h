@@ -269,6 +269,11 @@ bool ExtractFm4HudState(const Fm4HudExtractContext& ctx, ReadU32Fn&& rd_u32, Rea
     if (rd_u32(smgr + kScoringMetricsBeginOfs, m_begin) &&
         rd_u32(smgr + kScoringMetricsEndOfs, m_end) && m_begin != 0u && m_end > m_begin) {
       const uint32_t m_count = std::min<uint32_t>((m_end - m_begin) / 4u, 32u);
+      // Use CScoringManager's active competitor metric count as total_cars so Hot Lap /
+      // Rivals ghost cars in CRaceSession are excluded (matches Xenos 1/1 vs 12-car 1/12).
+      if (m_count > 0u && m_count <= 16u) {
+        out_hud.total_cars = static_cast<int32_t>(m_count);
+      }
       uint32_t player_metric = 0u;
       double best_rival_lap = 0.0;
       for (uint32_t i = 0u; i < m_count; ++i) {

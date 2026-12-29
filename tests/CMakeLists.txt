@@ -24,6 +24,18 @@ add_executable(fm4_audio_m7_tests
 target_include_directories(fm4_audio_m7_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 add_test(NAME fm4_audio_m7_tests COMMAND fm4_audio_m7_tests)
 
+add_executable(fm4_m8_promotion_tests
+    fm4_m8_promotion_tests.cpp
+)
+target_include_directories(fm4_m8_promotion_tests PRIVATE
+    "${CMAKE_SOURCE_DIR}/src"
+    "${CRIMSON_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include"
+)
+target_compile_definitions(fm4_m8_promotion_tests PRIVATE
+    CRIMSON_DISC_ROOT="${CMAKE_SOURCE_DIR}/.local/game/disc"
+)
+add_test(NAME fm4_m8_promotion_tests COMMAND fm4_m8_promotion_tests)
+
 if(CRIMSON_SHIFT_HAS_FORZATECH_RENDER)
     add_executable(fm4_auth_lighting_tests
         fm4_auth_lighting_tests.cpp

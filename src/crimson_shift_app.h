@@ -41,10 +41,13 @@
 #include "native_renderer/guest_output_renderer.h"
 #include "native_renderer/shader_capture.h"
 #include "pad_script.h"
+#include "ui/f3_telemetry_overlay.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/settings_menu.h"
 #include "ui4_screen_logger.h"
 #include "utility_drive.h"
+#include "native_renderer/forzatech_bridge/fm4_promotion_m8.h"
+#include "platform/hardware_profile.h"
 
 REXCVAR_DECLARE(std::string, gpu_backend);
 
@@ -140,8 +143,7 @@ class CrimsonShiftApp : public rex::ReXApp {
              std::pair{"fh1_readback_resolve_sizes", "32x512,608x288,288x160"},
              std::pair{"fh1_readback_resolve_quiet_frames", "600"},
              std::pair{"fh1_readback_enclosing_sizes", "2048x2048,1024x1024"},
-             std::pair{"fh1_hud_pass", "fm3"},
-             std::pair{"fh1_hud_scene_pixel_shader", "E97AA211B556A9B3"},
+             std::pair{"fh1_hud_pass", "fh1"},
              std::pair{"swap_post_effect_scene_only", "false"},
              std::pair{"pinyon_shift_fh1_source_presentation", "true"},
              std::pair{"host_present_fps_limit", "0"},
@@ -238,6 +240,37 @@ class CrimsonShiftApp : public rex::ReXApp {
       crimson::guest_native::RecordSummary();
     });
 
+    // Apply hardware-tier defaults (desktop vs Android mobile 1080p SGSR2 75% Stage 4 60 fps)
+    // for any unset cvar, verify 9/9 retail WMV9 FMV assets, and tag profile.toml.
+    const auto wmv_audit =
+        crimson::native_renderer::forzatech_bridge::fm4_promotion::AuditRetailFm4WmvAssets(
+            game_data_root());
+    REXLOG_INFO("FM4 WMV9 retail FMV audit: {}/{} verified under '{}'", wmv_audit.found,
+                wmv_audit.expected, game_data_root().string());
+#if defined(__ANDROID__)
+    const auto hw_info = crimson::platform::ProbeActiveGpu(true);
+#else
+    const auto hw_info = crimson::platform::ProbeActiveGpu(false);
+#endif
+    const auto hw_preset = crimson::platform::RecommendHardwarePreset(hw_info);
+    if (host_config_) {
+      host_config_->Load();
+      crimson::platform::ApplyRecommendedDefaultsIfUnset(hw_preset, *host_config_, false);
+    }
+    crimson::native_renderer::forzatech_bridge::fm4_promotion::WriteProfileSaveVariantTag(
+        user_data_root(), rex::cvar::GetFlagByName("crimson_native_renderer"),
+        static_cast<uint32_t>(
+            std::atoi(rex::cvar::GetFlagByName("crimson_native_renderer_bypass_stage").c_str())),
+        static_cast<uint32_t>(
+            std::atoi(rex::cvar::GetFlagByName("crimson_native_renderer_quality").c_str())),
+        rex::cvar::GetFlagByName("crimson_native_audio") == "true", hw_preset.tier_id,
+        wmv_audit.found);
+
+    f3_overlay_ = std::make_unique<crimson::ui::F3TelemetryOverlay>(imgui_drawer(), presenter());
+    rex::ui::RegisterBind("bind_f3_telemetry", "F3", "Toggle real-time F3 telemetry overlay",
+                          [this] {
+                            if (f3_overlay_) f3_overlay_->Toggle();
+                          });
     rex::ui::RegisterBind("bind_game_menu", "F6", "Open the in-game settings menu",
                           [this] { ToggleSettingsMenu(); });
     rex::ui::RegisterBind("bind_dual_capture", "F12",
@@ -256,6 +289,8 @@ class CrimsonShiftApp : public rex::ReXApp {
     crimson::native_renderer::UninstallGuestOutputRenderer(graphics);
     rex::ui::UnregisterBind("bind_dual_capture");
     rex::ui::UnregisterBind("bind_game_menu");
+    rex::ui::UnregisterBind("bind_f3_telemetry");
+    f3_overlay_.reset();
     host_ui_.reset();
   }
 
@@ -334,4 +369,5 @@ class CrimsonShiftApp : public rex::ReXApp {
 
   std::unique_ptr<crimson::config::HostConfig> host_config_;
   std::unique_ptr<crimson::hostui::HostUi> host_ui_;
+  std::unique_ptr<crimson::ui::F3TelemetryOverlay> f3_overlay_;
 };

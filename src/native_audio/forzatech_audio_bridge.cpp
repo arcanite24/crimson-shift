@@ -38,8 +38,8 @@
 #include <shift/forzatech_audio_api.h>
 #endif
 
-REXCVAR_DEFINE_BOOL(crimson_native_audio, false, "Crimson Native Audio",
-                    "Enable Shift Engine native ForzaTech FMOD/XMA2 audio engine (Wave 4 M7)")
+REXCVAR_DEFINE_BOOL(crimson_native_audio, true, "Crimson Native Audio",
+                    "Enable Shift Engine native ForzaTech FMOD/XMA2 audio engine (default: true)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_STRING(crimson_native_audio_dll, "", "Crimson Native Audio",
                       "Override path to shift_forzatech_audio shared library")

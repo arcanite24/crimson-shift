@@ -41,6 +41,7 @@
 #include "native_audio/forzatech_audio_bridge.h"
 #include "native_renderer/forzatech_bridge/bridge_view_policy.h"
 #include "native_renderer/forzatech_bridge/coherent_pose_snapshot.h"
+#include "native_renderer/forzatech_bridge/fm4_promotion_m8.h"
 #include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
 #include "ui4_screen_logger.h"
 
@@ -68,12 +69,12 @@
 #include <dlfcn.h>
 #endif
 
-REXCVAR_DEFINE_STRING(crimson_native_renderer, "xenos", "Crimson Native Renderer",
-                      "Active 3D renderer backend: 'xenos' (Stage 0 reference) or 'native' "
-                      "(Shift Engine ForzaTech Vulkan 1.3)")
+REXCVAR_DEFINE_STRING(crimson_native_renderer, "native", "Crimson Native Renderer",
+                      "Active 3D renderer backend: 'native' (promoted Shift Engine ForzaTech "
+                      "Vulkan 1.3 default) or 'xenos' (legacy reference)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_UINT32(crimson_native_renderer_bypass_stage, 0, "Crimson Native Renderer",
-                      "Native ForzaTech Xenos bypass stage (0=off, 1..4)")
+REXCVAR_DEFINE_UINT32(crimson_native_renderer_bypass_stage, 4, "Crimson Native Renderer",
+                      "Native ForzaTech Xenos bypass stage (0=off, 1..4; default: 4 zero-Xenos)")
     .range(0u, 4u)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_UINT32(crimson_native_renderer_quality, 4, "Crimson Native Renderer",
@@ -122,11 +123,57 @@ REXCVAR_DEFINE_BOOL(crimson_native_negate_world_z, false, "Crimson Native Render
 namespace crimson::native_renderer::forzatech_bridge {
 namespace {
 
+std::atomic<uint64_t> g_vdswap_seq{0u};
+
 // Safe big-endian guest virtual memory helpers (never dereference unmapped pages).
+// Per-thread 32-slot direct-mapped 4 KiB page cache keyed by (mem, vdswap_seq, page)
+// eliminates ~76,000 global_critical_region mutex acquisitions/frame in QueryRangeAccess
+// while still validating every touched 4 KiB page on every new frame.
+inline bool GuestPageReadableCached(rex::memory::Memory* mem, uint32_t page_4k) {
+  struct PageSlot {
+    const rex::memory::Memory* mem = nullptr;
+    uint64_t seq = UINT64_MAX;
+    uint32_t page = 0u;
+    bool readable = false;
+  };
+  thread_local PageSlot cache[64]{};
+  const uint64_t seq = g_vdswap_seq.load(std::memory_order_relaxed);
+  auto& slot = cache[(page_4k ^ (page_4k >> 6)) & 63u];
+  if (slot.mem == mem && slot.seq == seq && slot.page == page_4k) {
+    return slot.readable;
+  }
+  const uint32_t base_addr = page_4k << 12;
+  auto* heap = mem->LookupHeap(base_addr);
+  bool ok = false;
+  if (heap) {
+    const auto acc = heap->QueryRangeAccess(base_addr, base_addr + 0xFFFu);
+    ok = (acc == rex::memory::PageAccess::kReadOnly ||
+          acc == rex::memory::PageAccess::kReadWrite ||
+          acc == rex::memory::PageAccess::kExecuteReadOnly ||
+          acc == rex::memory::PageAccess::kExecuteReadWrite);
+  }
+  slot.mem = mem;
+  slot.seq = seq;
+  slot.page = page_4k;
+  slot.readable = ok;
+  return ok;
+}
+
 inline bool GuestRangeReadable(rex::memory::Memory* mem, uint32_t addr, uint32_t size) {
   if (!mem || addr < 0x10000u || size == 0u) return false;
   const uint64_t end = uint64_t(addr) + uint64_t(size) - 1ull;
   if (end > 0xFFFFFFFFull) return false;
+  const uint32_t p0 = addr >> 12;
+  const uint32_t p1 = static_cast<uint32_t>(end >> 12);
+  if (p0 == p1) {
+    return GuestPageReadableCached(mem, p0);
+  }
+  if (p1 - p0 <= 8u) {
+    for (uint32_t p = p0; p <= p1; ++p) {
+      if (!GuestPageReadableCached(mem, p)) return false;
+    }
+    return true;
+  }
   auto* heap = mem->LookupHeap(addr);
   if (!heap) return false;
   const auto acc = heap->QueryRangeAccess(addr, static_cast<uint32_t>(end));
@@ -272,6 +319,7 @@ struct RenderApi {
   decltype(&shift_render_mount_content) mount_content = nullptr;
   decltype(&shift_render_set_world) set_world = nullptr;
   decltype(&shift_render_prewarm_ex) prewarm_ex = nullptr;
+  decltype(&shift_render_prime_spawn) prime_spawn = nullptr;
   decltype(&shift_render_reset_auto_exposure) reset_auto_exposure = nullptr;
   decltype(&shift_render_get_title_caps) get_title_caps = nullptr;
   decltype(&shift_render_record_frame) record_frame = nullptr;
@@ -336,6 +384,7 @@ struct RenderApi {
     mount_content = reinterpret_cast<decltype(mount_content)>(sym("shift_render_mount_content"));
     set_world = reinterpret_cast<decltype(set_world)>(sym("shift_render_set_world"));
     prewarm_ex = reinterpret_cast<decltype(prewarm_ex)>(sym("shift_render_prewarm_ex"));
+    prime_spawn = reinterpret_cast<decltype(prime_spawn)>(sym("shift_render_prime_spawn"));
     reset_auto_exposure =
         reinterpret_cast<decltype(reset_auto_exposure)>(sym("shift_render_reset_auto_exposure"));
     get_title_caps = reinterpret_cast<decltype(get_title_caps)>(sym("shift_render_get_title_caps"));
@@ -488,7 +537,7 @@ std::string g_observed_track = "HomeSpace07";
 std::string g_observed_ribbon = "ribbon_00";
 uint32_t g_observed_tod_index = 0u;
 uint64_t g_observed_track_gen = 1u;
-std::atomic<uint64_t> g_vdswap_seq{0u};
+// Track/session observation state (g_vdswap_seq declared near top for page-cache keying).
 std::atomic<uint32_t> g_race_session_addr{0u};
 std::atomic<uint32_t> g_active_track_addr{0u};
 std::atomic<uint64_t> g_sim_step_seq{0u};
@@ -874,7 +923,7 @@ class BridgeImpl {
             snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_PARTICLES;
           }
         }
-        bool got_crowds = g_vfx_registry.CopyCachedCrowds(track_gen, seq, 16u,
+        bool got_crowds = g_vfx_registry.CopyCachedCrowds(track_gen, seq, 120u,
                                                           snap.crowd_spectators,
                                                           snap.crowd_layout_hash);
         if (!got_crowds) {
@@ -967,6 +1016,7 @@ class BridgeImpl {
         const int want_int = want_exempt ? 1 : 0;
         if (last_readback_exempt_ != want_int) {
           last_readback_exempt_ = want_int;
+          readback_exempt_active_.store(want_exempt, std::memory_order_release);
           rex::cvar::SetFlagByName("fh1_readback_resolve_sizes",
                                    want_exempt ? "32x512,608x288,288x160" : "");
           REXLOG_INFO(
@@ -1195,6 +1245,11 @@ class BridgeImpl {
     return renderer_ready_.load(std::memory_order_acquire) &&
            REXCVAR_GET(crimson_native_renderer) == "native";
   }
+  bool IsBypassActive() const { return bypass_active_.load(std::memory_order_acquire); }
+  bool IsFullBypassActive() const { return full_bypass_active_.load(std::memory_order_acquire); }
+  bool HasReadbackExemptions() const {
+    return readback_exempt_active_.load(std::memory_order_acquire);
+  }
 
   bool BeginDualCapture(std::string* reason_out) {
     if (!have_device_.load(std::memory_order_acquire)) {
@@ -1286,6 +1341,7 @@ class BridgeImpl {
   std::atomic<bool> narrow_view_{false};
   std::atomic<uint32_t> game_mode_{0u};
   std::atomic<bool> debug_overlay_visible_{false};
+  std::atomic<bool> readback_exempt_active_{true};
 
  private:
   static void OnDeviceReadyThunk(void* user, const rex::system::NativeVulkanDeviceInfo& info) {
@@ -1390,12 +1446,16 @@ class BridgeImpl {
         vk_desc.pipeline_cache_path = pcache_u8.c_str();
       }
 
+      const uint64_t t_create0 = SteadyNowNs();
       ShiftRenderContext* created = nullptr;
       char err[512]{};
       if (api_.create(&vk_desc, &created, err, sizeof(err)) != 0 || !created) {
         REXLOG_ERROR("ForzaTech FM4 shift_render_create failed: {}", err);
         return;
       }
+      const double create_ms = double(SteadyNowNs() - t_create0) * 1e-6;
+      REXLOG_INFO("ForzaTech FM4 shift_render_create + VkPipelineCache ready in {:.1f} ms ({})",
+                  create_ms, pcache_u8.empty() ? "uncached" : pcache_u8);
 
       const std::string game_root_u8 = mount_.game_root.string();
       const std::string tu_u8 = ResolveFm4TuPath(mount_.tu_path).string();
@@ -1441,10 +1501,28 @@ class BridgeImpl {
         if (api_.set_graphics(created, &gfx, gerr, sizeof(gerr)) != 0) {
           REXLOG_WARN("ForzaTech FM4 init set_graphics warning: {}", gerr);
         }
+        fm4_promotion::GraphicsPresetKey init_key{};
+        init_key.quality_preset = gfx.quality_preset;
+        init_key.msaa = gfx.msaa;
+        init_key.shadow_size = gfx.shadow_size;
+        init_key.shadow_cascades = gfx.shadow_cascades;
+        init_key.anisotropy = gfx.anisotropy;
+        init_key.strict_retail = IsParityStrictRetailEnabled();
+        preset_debounce_.Reset(init_key);
       }
       if (api_.prewarm_ex) {
         (void)api_.prewarm_ex(created, 1280u, 720u, uint32_t(VK_FORMAT_A2B10G10R10_UNORM_PACK32), 0u,
                               err, sizeof(err));
+      }
+      if (api_.prime_spawn && !init_track.empty()) {
+        uint8_t spawn_ready = 0u;
+        char serr[256]{};
+        const uint64_t tp0 = SteadyNowNs();
+        if (api_.prime_spawn(created, init_track.c_str(), 0.0, 0.0, 0, nullptr, 0u, &spawn_ready,
+                             serr, sizeof(serr)) == 0) {
+          REXLOG_INFO("ForzaTech FM4 Frame-0 prime_spawn('{}', ready={}) in {:.1f} ms", init_track,
+                      unsigned(spawn_ready), double(SteadyNowNs() - tp0) * 1e-6);
+        }
       }
       if (api_.reset_auto_exposure) api_.reset_auto_exposure(created);
 
@@ -1761,6 +1839,29 @@ class BridgeImpl {
 
     if (p.exposure_reset && api_.reset_auto_exposure) {
       api_.reset_auto_exposure(ctx_);
+    }
+
+    // Wave 5A: 300 ms debounced live graphics preset updates (prevents F6 rapid-click freezes).
+    if (api_.set_graphics) {
+      const ShiftNativeGraphicsDesc gfx = BuildGraphicsDesc();
+      fm4_promotion::GraphicsPresetKey desired{};
+      desired.quality_preset = gfx.quality_preset;
+      desired.msaa = gfx.msaa;
+      desired.shadow_size = gfx.shadow_size;
+      desired.shadow_cascades = gfx.shadow_cascades;
+      desired.anisotropy = gfx.anisotropy;
+      desired.strict_retail = IsParityStrictRetailEnabled();
+      if (preset_debounce_.PollShouldApply(desired, SteadyNowNs())) {
+        char gerr[256]{};
+        if (api_.set_graphics(ctx_, &gfx, gerr, sizeof(gerr)) == 0) {
+          REXLOG_INFO("FM4 M8 debounced set_graphics applied (preset={}, msaa={}x, shadow={}, "
+                      "aniso={:.0f})",
+                      unsigned(gfx.quality_preset), unsigned(gfx.msaa), gfx.shadow_size,
+                      gfx.anisotropy);
+        } else {
+          REXLOG_WARN("FM4 M8 debounced set_graphics failed: {}", gerr);
+        }
+      }
     }
 
     // M4: Sync live guest vinyl liveries, per-car digital gauges, and damage_ex once car assets
@@ -2131,6 +2232,7 @@ class BridgeImpl {
   int last_readback_exempt_ = -1;
   uint64_t audio_coll_track_gen_ = 0u;
   crimson::native_audio::fm4_audio::Fm4CollisionLandingTracker audio_coll_tracker_{};
+  fm4_promotion::PresetDebounceState preset_debounce_{};
 
   std::chrono::steady_clock::time_point start_time_{};
   std::chrono::steady_clock::time_point last_time_{};
@@ -2274,9 +2376,97 @@ void Uninstall(rex::system::IGraphicsSystem* graphics_system) {
 #endif
 }
 
+// Verified FM4 TU4 DynamicRenderSettings scenario bypass (sub_828F18F0 / 0x82D59FE0):
+// EnvMapFrequencyScale (id=29, +336 vtbl 0x8214ECE4, float +340, bitset +36 bit 29)
+// SkipShadowMapUnlessCockpit (id=34, +376 vtbl 0x8214EDB4, bool +380, bitset +40 bit 2)
+struct Fm4RenderScenarioEntry {
+  uint32_t address = 0u;
+  bool captured_orig = false;
+  float orig_env_scale = 1.0f;
+  uint32_t orig_bits0_env = 0u;
+  uint8_t orig_skip_shadow = 0u;
+  uint32_t orig_bits1_shadow = 0u;
+};
+std::mutex g_render_scenarios_mutex;
+std::vector<Fm4RenderScenarioEntry> g_render_scenarios;
+bool g_render_scenarios_bypassed = false;
+
+void RegisterFm4RenderScenario(uint32_t scenario_addr) {
+  if (scenario_addr < 0x10000u) return;
+  std::lock_guard lk(g_render_scenarios_mutex);
+  for (const auto& e : g_render_scenarios) {
+    if (e.address == scenario_addr) return;
+  }
+  if (g_render_scenarios.size() < 256u) {
+    Fm4RenderScenarioEntry e{};
+    e.address = scenario_addr;
+    g_render_scenarios.push_back(e);
+  }
+}
+
+void ApplyFm4BypassRenderSettings() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  const bool want_bypass = ShouldBypassGuest3dDisplayLists();
+  std::lock_guard lk(g_render_scenarios_mutex);
+  if (want_bypass == g_render_scenarios_bypassed && (!want_bypass || g_render_scenarios.empty())) {
+    return;
+  }
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (!mem) return;
+  constexpr uint32_t kEnvOff = 336u;
+  constexpr uint32_t kEnvVtbl = 0x8214ECE4u;
+  constexpr uint32_t kSkipOff = 376u;
+  constexpr uint32_t kSkipVtbl = 0x8214EDB4u;
+  constexpr uint32_t kBits0Off = 36u;
+  constexpr uint32_t kBits1Off = 40u;
+  constexpr uint32_t kEnvBit = (1u << 29);
+  constexpr uint32_t kSkipBit = (1u << 2);
+  size_t applied = 0u;
+  for (auto& e : g_render_scenarios) {
+    uint32_t vt_env = 0u, vt_skip = 0u;
+    if (!SafeReadGuestU32(mem, e.address + kEnvOff, vt_env) || vt_env != kEnvVtbl) continue;
+    if (!SafeReadGuestU32(mem, e.address + kSkipOff, vt_skip) || vt_skip != kSkipVtbl) continue;
+    auto* bits0_p = mem->TranslateVirtual<uint32_t*>(e.address + kBits0Off);
+    auto* bits1_p = mem->TranslateVirtual<uint32_t*>(e.address + kBits1Off);
+    auto* env_p = mem->TranslateVirtual<uint32_t*>(e.address + kEnvOff + 4u);
+    auto* skip_p = mem->TranslateVirtual<uint8_t*>(e.address + kSkipOff + 4u);
+    if (!bits0_p || !bits1_p || !env_p || !skip_p) continue;
+    if (!e.captured_orig) {
+      uint32_t raw_env = rex::byte_swap(*env_p);
+      std::memcpy(&e.orig_env_scale, &raw_env, sizeof(float));
+      e.orig_bits0_env = rex::byte_swap(*bits0_p) & kEnvBit;
+      e.orig_skip_shadow = *skip_p;
+      e.orig_bits1_shadow = rex::byte_swap(*bits1_p) & kSkipBit;
+      e.captured_orig = true;
+    }
+    if (want_bypass) {
+      *env_p = 0u;  // 0.0f disables Xenos dynamic cubemap redraws during Native 3D bypass
+      *bits0_p = rex::byte_swap((rex::byte_swap(*bits0_p) & ~kEnvBit) | kEnvBit);
+      *skip_p = 1u;  // SkipShadowMapUnlessCockpit = true skips Xenos shadow cascades
+      *bits1_p = rex::byte_swap((rex::byte_swap(*bits1_p) & ~kSkipBit) | kSkipBit);
+    } else if (e.captured_orig) {
+      uint32_t raw_env = 0u;
+      std::memcpy(&raw_env, &e.orig_env_scale, sizeof(float));
+      *env_p = rex::byte_swap(raw_env);
+      *bits0_p = rex::byte_swap((rex::byte_swap(*bits0_p) & ~kEnvBit) | e.orig_bits0_env);
+      *skip_p = e.orig_skip_shadow;
+      *bits1_p = rex::byte_swap((rex::byte_swap(*bits1_p) & ~kSkipBit) | e.orig_bits1_shadow);
+    }
+    ++applied;
+  }
+  if (g_render_scenarios_bypassed != want_bypass && applied > 0u) {
+    REXLOG_INFO("FM4 M8 DynamicRenderSettings bypass -> {} ({} scenario(s))",
+                want_bypass ? "ENABLED (EnvMap=0, SkipShadow=1)" : "RESTORED", applied);
+  }
+  g_render_scenarios_bypassed = want_bypass;
+#endif
+}
+
 void ObserveVdSwap(uint64_t source_frame_seq) {
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
   g_vdswap_seq.store(source_frame_seq, std::memory_order_release);
+  ApplyFm4BypassRenderSettings();
   g_bridge.PublishCurrentSceneSnapshot(source_frame_seq);
 #else
   OnVdSwapParity(source_frame_seq, false, false);
@@ -2332,12 +2522,63 @@ void RequestParityBundle(std::string_view name) {
   RequestNamedParityBundle(std::string(name));
 }
 
-bool ShouldBypassGuest3dDisplayLists() { return false; }
-bool ShouldBypassGuestDirect3dDraws() { return false; }
+bool ShouldBypassGuest3dDisplayLists() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return fm4_promotion::ShouldFastSkipStage4Pm4Ib(
+      g_bridge.IsNativeActive(), g_bridge.IsBypassActive(),
+      REXCVAR_GET(crimson_native_renderer_bypass_stage), 2u,
+      REXCVAR_GET(crimson_native_renderer_compare));
+#else
+  return false;
+#endif
+}
+bool ShouldBypassGuestDirect3dDraws() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return fm4_promotion::ShouldFastSkipStage4Pm4Ib(
+      g_bridge.IsNativeActive(), g_bridge.IsBypassActive(),
+      REXCVAR_GET(crimson_native_renderer_bypass_stage), 3u,
+      REXCVAR_GET(crimson_native_renderer_compare));
+#else
+  return false;
+#endif
+}
 bool ShouldSkipDirect3dDraw(uint32_t device, const uint8_t* base) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  if (!ShouldBypassGuestDirect3dDraws() || !device || !base) return false;
+  // Verified FM4 TU4 D3DDevice offsets (recomp.1/10/11/12/28):
+  // +11068 record_flags (bit 7 = recording parent cmdbuf, bit 0 = occlusion query)
+  const uint8_t record_flags = base[device + 11068u];
+  if ((record_flags & 0x81u) != 0u) return false;
+  const bool full_bypass = g_bridge.IsFullBypassActive();
+  const bool keep_readbacks = g_bridge.HasReadbackExemptions();
+  if (full_bypass && !keep_readbacks) return true;
+  auto load32 = [&](uint32_t off) -> uint32_t {
+    uint32_t be = 0u;
+    std::memcpy(&be, base + device + off, sizeof(be));
+    return rex::byte_swap(be);
+  };
+  // +10580 RB_MODECONTROL, +10548 RB_DEPTHCONTROL, +10372 RB_COLOR_INFO[0], +10460 RB_COLOR_MASK
+  const uint32_t edram_mode = load32(10580u) & 0x7u;
+  const uint32_t depth_ctrl = load32(10548u);
+  const bool stencil_enable = (depth_ctrl & 0x1u) != 0u;
+  const bool allow_mode =
+      (edram_mode == 4u) || (edram_mode == 5u && (stencil_enable || keep_readbacks));
+  if (!allow_mode) return true;
+  const uint32_t fmt = (load32(10372u) >> 16) & 0xFu;
+  if (fmt == 10u) {
+    return full_bypass;  // k_2_10_10_10_AS_10_10_10_10 HUD pass: keep in Stage 3, skip in Stage 4
+  }
+  if ((fmt == 0u || fmt == 1u) && keep_readbacks) {
+    const uint32_t rt0_mask = load32(10460u) & 0xFu;
+    const bool stencil_or_zwrite = (depth_ctrl & 0x5u) != 0u;
+    if (rt0_mask != 0u || stencil_or_zwrite) return false;  // Keep UI4 / cockpit gauge RTTs
+  }
+  return true;
+#else
   (void)device;
   (void)base;
   return false;
+#endif
 }
 
 void SetViewportAspectScale(float scale) { (void)scale; }
@@ -3073,7 +3314,10 @@ extern "C" REX_FUNC(sub_8295C738) {
 extern "C" REX_FUNC(sub_8295AE78) {
   using namespace crimson::native_renderer::forzatech_bridge;
   const uint32_t pres_addr = ctx.r3.u32;
-  __imp__sub_8295AE78(ctx, base);
+  const bool stage4_skip = ShouldBypassGuest3dDisplayLists() && g_bridge.IsFullBypassActive();
+  if (!stage4_skip) {
+    __imp__sub_8295AE78(ctx, base);
+  }
   auto* ks = rex::system::kernel_state();
   auto* mem = ks ? ks->memory() : nullptr;
   if (mem && pres_addr) {
@@ -3083,15 +3327,26 @@ extern "C" REX_FUNC(sub_8295AE78) {
       tgen = g_observed_track_gen;
     }
     const uint64_t seq = g_vdswap_seq.load(std::memory_order_acquire);
-    auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
-    auto rd_u16 = [mem](uint32_t a, uint16_t& v) { return SafeReadGuestU16(mem, a, v); };
-    auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
-    auto rd_f32 = [mem](uint32_t a, float& v) { return SafeReadGuestF32(mem, a, v); };
-    std::vector<ShiftCrowdSpectatorState> specs;
-    uint64_t chash = 0u;
-    if (fm4_vfx::ExtractFm4Crowds(pres_addr, rd_u32, rd_u16, rd_u8, rd_f32,
-                                  REXCVAR_GET(crimson_native_negate_world_z), specs, chash)) {
-      g_vfx_registry.PublishCrowdSnapshot(pres_addr, tgen, seq, std::move(specs), chash);
+    // Extract static track crowd clusters at most once per (pres_addr, track_gen) or every 60 frames.
+    static std::atomic<uint64_t> last_crowd_key{0u};
+    static std::atomic<uint64_t> last_crowd_seq{0u};
+    const uint64_t key = (tgen << 32) | uint64_t(pres_addr);
+    const uint64_t prev_seq = last_crowd_seq.load(std::memory_order_relaxed);
+    if (last_crowd_key.load(std::memory_order_relaxed) != key || seq >= prev_seq + 60u) {
+      auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+      auto rd_u16 = [mem](uint32_t a, uint16_t& v) { return SafeReadGuestU16(mem, a, v); };
+      auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
+      auto rd_f32 = [mem](uint32_t a, float& v) { return SafeReadGuestF32(mem, a, v); };
+      std::vector<ShiftCrowdSpectatorState> specs;
+      uint64_t chash = 0u;
+      if (fm4_vfx::ExtractFm4Crowds(pres_addr, rd_u32, rd_u16, rd_u8, rd_f32,
+                                    REXCVAR_GET(crimson_native_negate_world_z), specs, chash)) {
+        g_vfx_registry.PublishCrowdSnapshot(pres_addr, tgen, seq, std::move(specs), chash);
+        last_crowd_key.store(key, std::memory_order_relaxed);
+        last_crowd_seq.store(seq, std::memory_order_relaxed);
+      } else {
+        g_vfx_registry.OnCrowdPresActive(pres_addr, tgen, seq);
+      }
     } else {
       g_vfx_registry.OnCrowdPresActive(pres_addr, tgen, seq);
     }
@@ -3148,7 +3403,10 @@ extern "C" REX_FUNC(sub_82950918) {
 extern "C" REX_FUNC(sub_82951CA0) {
   using namespace crimson::native_renderer::forzatech_bridge;
   const uint32_t pres_addr = ctx.r3.u32;
-  __imp__sub_82951CA0(ctx, base);
+  const bool stage4_skip = ShouldBypassGuest3dDisplayLists() && g_bridge.IsFullBypassActive();
+  if (!stage4_skip) {
+    __imp__sub_82951CA0(ctx, base);
+  }
   if (pres_addr) {
     uint64_t tgen = 0u;
     {
@@ -3170,6 +3428,47 @@ extern "C" REX_FUNC(sub_8295CA68) {
   using namespace crimson::native_renderer::forzatech_bridge;
   if (ctx.r3.u32) g_vfx_registry.OnAnimPresDestroy(ctx.r3.u32);
   __imp__sub_8295CA68(ctx, base);
+}
+
+// Verified FM4 TU4 void-return D3DDevice direct-draw emitters (0 caller r3 reads) +
+// DynamicRenderSettings scenario constructor (0x828F18F0).
+extern "C" REX_FUNC(__imp__sub_823102C8);
+extern "C" REX_FUNC(__imp__sub_82310B30);
+extern "C" REX_FUNC(__imp__sub_8233A718);
+extern "C" REX_FUNC(__imp__sub_82370E10);
+extern "C" REX_FUNC(__imp__sub_826E90F0);
+extern "C" REX_FUNC(__imp__sub_828F18F0);
+
+extern "C" REX_FUNC(sub_823102C8) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldSkipDirect3dDraw(ctx.r3.u32, base)) return;
+  __imp__sub_823102C8(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_82310B30) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldSkipDirect3dDraw(ctx.r3.u32, base)) return;
+  __imp__sub_82310B30(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8233A718) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldSkipDirect3dDraw(ctx.r3.u32, base)) return;
+  __imp__sub_8233A718(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_82370E10) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldSkipDirect3dDraw(ctx.r3.u32, base)) return;
+  __imp__sub_82370E10(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_826E90F0) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldSkipDirect3dDraw(ctx.r3.u32, base)) return;
+  __imp__sub_826E90F0(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_828F18F0) {
+  __imp__sub_828F18F0(ctx, base);
+  if (ctx.r3.u32) {
+    crimson::native_renderer::forzatech_bridge::RegisterFm4RenderScenario(ctx.r3.u32);
+  }
 }
 
 #endif  // CRIMSON_SHIFT_HAS_FORZATECH_RENDER

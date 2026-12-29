@@ -28,7 +28,7 @@
 
 #include "native_audio/fm4_audio_policy.h"
 
-REXCVAR_DEFINE_BOOL(crimson_guest_native_audio_update, false, "Crimson Shift",
+REXCVAR_DEFINE_BOOL(crimson_guest_native_audio_update, true, "Crimson Shift",
                     "Enable verified selective CAudioEngine/CCarAudioDeferred isolation for FM4 TU4")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 

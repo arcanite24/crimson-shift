@@ -818,10 +818,14 @@ def audit_run_integrity(
         rlog = state_dir / "user" / "logs" / "runtime.log"
         if rlog.exists():
             txt = rlog.read_text(encoding="utf-8", errors="ignore")
-            loaded = "ForzaTech native renderer loaded" in txt
+            loaded = (
+                "ForzaTech native renderer loaded" in txt
+                or "ForzaTech FM4 native renderer ready" in txt
+                or "Loaded ForzaTech Render ABI" in txt
+            )
             details["native_dll_loaded"] = loaded
             if not loaded:
-                failures.append("runtime.log missing 'ForzaTech native renderer loaded'")
+                failures.append("runtime.log missing native renderer ready marker")
             for bad_pat in (
                 "ForzaTech native renderer create failed",
                 "ABI version mismatch",

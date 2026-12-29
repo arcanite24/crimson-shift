@@ -22,7 +22,9 @@ host_local_lr = true
 #   0x8238E900: CoherentPoseRing::CommitSimStep (Wave 3 M4 360 Hz sim-step boundary)
 #   0x828463E0: BlitSectionToLivery (Wave 3 M4 vinyl livery bake generation)
 #   0x826E0E78: CRaceSession::LoadCollObjs (Wave 2/3 M3/M4 active race session)
-host_overridden_functions = [0x826EDE50, 0x82AA9C50, 0x8238E900, 0x828463E0, 0x826E0E78]
+#   0x823102C8/0x82310B30/0x8233A718/0x82370E10/0x826E90F0: Verified void-return D3DDevice draw emitters (0 caller r3 reads)
+#   0x828F18F0: DynamicRenderSettings scenario constructor (EnvMapFrequencyScale +336, SkipShadowMapUnlessCockpit +376)
+host_overridden_functions = [0x826EDE50, 0x82AA9C50, 0x8238E900, 0x828463E0, 0x826E0E78, 0x823102C8, 0x82310B30, 0x8233A718, 0x82370E10, 0x826E90F0, 0x828F18F0]
 
 # XAPI fibers, served by ShiftGlue SDK [rexcrt] (verified in default_tu4.bin)
 [rexcrt]

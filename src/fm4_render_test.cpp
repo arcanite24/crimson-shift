@@ -169,6 +169,7 @@ struct TestState {
   uint64_t wait_offset = 0;
   bool wait_active = false;
   uint64_t wait_start_output = 0;
+  uint64_t wait_start_clock = 0;
   uint64_t wait_start_vehicle_updates = 0;
   uint64_t wait_start_movie_opens = 0;
   uint64_t wait_start_file_opens = 0;
@@ -669,6 +670,7 @@ uint64_t ApplyWaits(uint64_t clock_frame, uint64_t output_frame) {
     if (!g_test.wait_active) {
       g_test.wait_active = true;
       g_test.wait_start_output = output_frame;
+      g_test.wait_start_clock = clock_frame;
       std::lock_guard lock(g_test.vehicle_pose_mutex);
       g_test.wait_start_vehicle_updates = g_test.vehicle_pose_updates;
       g_test.wait_start_movie_opens = g_test.movie_opens;
@@ -690,7 +692,10 @@ uint64_t ApplyWaits(uint64_t clock_frame, uint64_t output_frame) {
       ++g_test.next_wait;
       continue;
     }
-    if (output_frame - g_test.wait_start_output > wait.max_frames) {
+    const uint64_t wait_elapsed =
+        g_test.clock_hz ? (clock_frame - g_test.wait_start_clock)
+                        : (output_frame - g_test.wait_start_output);
+    if (wait_elapsed > wait.max_frames) {
       uint64_t pose_updates = 0;
       float distance = 0.0f;
       float vehicle_x = 0.0f, vehicle_y = 0.0f, vehicle_z = 0.0f;

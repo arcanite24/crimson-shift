@@ -25,8 +25,8 @@
 
 #include "native_audio/fm4_audio_policy.h"
 
-REXCVAR_DEFINE_BOOL(crimson_guest_native_fmod_output, false, "Crimson Shift",
-                    "Enable verified native FMOD output mix for FM4 TU4 (Wave 4 M7)")
+REXCVAR_DEFINE_BOOL(crimson_guest_native_fmod_output, true, "Crimson Shift",
+                    "Enable verified native FMOD output mix for FM4 TU4 (default: true)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(crimson_audio_dump_wav, "", "Crimson Shift",
                       "Optional path to write post-mix 48 kHz stereo PCM16 WAV for M7 audit")

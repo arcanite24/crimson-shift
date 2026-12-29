@@ -93,6 +93,8 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
         src/native_renderer/forzatech_bridge/forzatech_bridge.cpp
         src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
         src/native_audio/forzatech_audio_bridge.cpp
+        src/platform/hardware_profile.cpp
+        src/ui/f3_telemetry_overlay.cpp
         src/ui/settings_menu.cpp
         src/ui/hostui/bitmap_font.cpp
         src/ui/hostui/fh1_archive.cpp
