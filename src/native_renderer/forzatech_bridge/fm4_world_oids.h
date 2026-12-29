@@ -27,15 +27,26 @@ inline constexpr uint64_t kFnv1a64Prime = 1099511628211ull;
 
 // CTrackPresentation offsets (TU v4):
 inline constexpr uint32_t kTrackNameStringOfs = 1828u;        // MSVC/XDK std::string (SSO 16B)
-inline constexpr uint32_t kTrackInstRefVecBegin = 1904u;      // 2B/inst (+0 s8 curr_ref, +1 s8 prev_ref)
+inline constexpr uint32_t kTrackInstRefVecBegin = 1904u;      // 2B/model (+0 s8 curr_ref, +1 s8 prev_ref)
 inline constexpr uint32_t kTrackInstRefVecEnd = 1908u;
 inline constexpr uint32_t kTrackInstRefStride = 2u;
-inline constexpr uint32_t kTrackFpvsOidRefVecBegin = 1920u;   // 4B/FPVS-OID (+0 u8 curr_ref, +2 u8 flag_ref)
+inline constexpr uint32_t kTrackFpvsOidRefVecBegin = 1920u;   // 4B/tex (+0 u8 curr_ref, +2 u8 flag_ref)
 inline constexpr uint32_t kTrackFpvsOidRefVecEnd = 1924u;
 inline constexpr uint32_t kTrackFpvsOidRefStride = 4u;
-inline constexpr uint32_t kTrackInstancesVecBegin = 2064u;    // std::vector<CTrackRenderModelInstance*>
+inline constexpr uint32_t kTrackInstancesVecBegin = 2064u;    // std::vector<CTrackRenderModel*> (n_models)
 inline constexpr uint32_t kTrackInstancesVecEnd = 2068u;
+// Verified sub_829250XX & sub_82962C00 (crimson_shift_recomp.13.cpp:92730, .10.cpp:93700):
+// track+2284/+2288 is std::vector<u32> CSR mapping model_id -> inst_idx (raw & 0xFFFF).
+// track+2368/+2372 is std::vector<InstanceRecord80B> (base .pvs fm3_instances),
+// track+2400/+2404 is std::vector<InstanceRecord80B> (.pvspatch added instances).
+inline constexpr uint32_t kTrackModelToInstCsrBegin = 2284u;
+inline constexpr uint32_t kTrackModelToInstCsrEnd = 2288u;
 inline constexpr uint32_t kTrackPvsManagerOfs = 2332u;        // embedded CPVSManager (FPVS 0x1B + .pvspatch)
+inline constexpr uint32_t kTrackBaseInstVecBegin = 2368u;     // 80B/instance base .pvs table
+inline constexpr uint32_t kTrackBaseInstVecEnd = 2372u;
+inline constexpr uint32_t kTrackPatchInstVecBegin = 2400u;    // 80B/instance .pvspatch added table
+inline constexpr uint32_t kTrackPatchInstVecEnd = 2404u;
+inline constexpr uint32_t kTrackInstRecordStride = 80u;
 inline constexpr uint32_t kTrackActiveZonesPrev = 2936u;      // 6 x i32 prev active zone IDs (-1 term)
 inline constexpr uint32_t kTrackActiveZonesCurr = 2960u;      // 6 x i32 curr active zone IDs (-1 term)
 inline constexpr uint32_t kTrackRibbonIndexOfs = 3000u;       // u32 ribbon index
@@ -97,7 +108,7 @@ inline constexpr uint32_t kRaceLineSplineLatYOfs = 172u;      // float* SoA late
 inline constexpr uint32_t kRaceLineSplineLatScaleOfs = 292u;  // float* SoA lateral offset
 inline constexpr uint32_t kRaceLineMaxVertices = 4096u;
 
-inline constexpr size_t kMaxHiddenWorldOids = 4096u;
+inline constexpr size_t kMaxHiddenWorldOids = 16384u;
 inline constexpr size_t kMaxSmashableBodies = 128u;
 
 inline void BasisRowsToQuatFm4(const float rx[3], const float ry[3], const float rz[3],
@@ -234,17 +245,46 @@ inline bool ExtractFm4TrackPvsState(uint32_t track_addr, ReadU32Fn&& read_u32,
     return false;
   }
 
-  uint32_t inst_count = inst_ref_count;
+  uint32_t model_count = inst_ref_count;
   uint32_t inst_begin = 0u, inst_end = 0u;
   if (read_u32(track_addr + kTrackInstancesVecBegin, inst_begin) &&
       read_u32(track_addr + kTrackInstancesVecEnd, inst_end) &&
       inst_begin != 0u && inst_end > inst_begin && ((inst_end - inst_begin) & 3u) == 0u) {
-    const uint32_t ic = (inst_end - inst_begin) >> 2;
-    if (ic > 0u && ic <= kTrackMaxInstances) {
-      inst_count = std::min(inst_ref_count, ic);
+    const uint32_t mc = (inst_end - inst_begin) >> 2;
+    if (mc > 0u && mc <= kTrackMaxInstances) {
+      model_count = std::min(inst_ref_count, mc);
     }
   }
-  out.total_instances = inst_count;
+
+  // Compute true FPVS instance count from 80B InstanceRecord vectors (track+2368/+2400).
+  uint32_t base_inst_count = 0u, patch_inst_count = 0u;
+  uint32_t b_beg = 0u, b_end = 0u, p_beg = 0u, p_end = 0u;
+  if (read_u32(track_addr + kTrackBaseInstVecBegin, b_beg) &&
+      read_u32(track_addr + kTrackBaseInstVecEnd, b_end) &&
+      b_beg != 0u && b_end > b_beg && ((b_end - b_beg) % kTrackInstRecordStride) == 0u) {
+    const uint32_t cnt = (b_end - b_beg) / kTrackInstRecordStride;
+    if (cnt <= kTrackMaxInstances) base_inst_count = cnt;
+  }
+  if (read_u32(track_addr + kTrackPatchInstVecBegin, p_beg) &&
+      read_u32(track_addr + kTrackPatchInstVecEnd, p_end) &&
+      p_beg != 0u && p_end > p_beg && ((p_end - p_beg) % kTrackInstRecordStride) == 0u) {
+    const uint32_t cnt = (p_end - p_beg) / kTrackInstRecordStride;
+    if (cnt <= kTrackMaxInstances) patch_inst_count = cnt;
+  }
+  const uint32_t total_inst_count = base_inst_count + patch_inst_count;
+  out.total_instances = (total_inst_count > 0u) ? total_inst_count : model_count;
+
+  // Read live model_id -> inst_idx CSR table at track+2284/+2288 (verified sub_829250XX).
+  uint32_t csr_begin = 0u, csr_end = 0u, csr_words = 0u;
+  if (read_u32(track_addr + kTrackModelToInstCsrBegin, csr_begin) &&
+      read_u32(track_addr + kTrackModelToInstCsrEnd, csr_end) &&
+      csr_begin != 0u && csr_end > csr_begin && ((csr_end - csr_begin) & 3u) == 0u) {
+    const uint32_t w = (csr_end - csr_begin) >> 2;
+    if (w > model_count && w <= 262144u) {
+      csr_words = w;
+    }
+  }
+  const bool have_model_to_inst_csr = (csr_words > model_count && total_inst_count > 0u);
 
   std::string tname;
   if (ReadGuestStdString(track_addr + kTrackNameStringOfs, read_u32, read_u8, tname)) {
@@ -279,12 +319,12 @@ inline bool ExtractFm4TrackPvsState(uint32_t track_addr, ReadU32Fn&& read_u32,
     return false;
   }
 
-  std::vector<uint8_t> pvs_managed(inst_count, 0u);
-  std::vector<uint8_t> vis_flags(inst_count, 0u);
+  std::vector<uint8_t> pvs_managed(model_count, 0u);
+  std::vector<uint8_t> vis_flags(model_count, 0u);
   bool any_active_ref = false;
 
-  // 1. Live per-instance refcount table at track+1904 (2B/inst: +0 = s8 curr_ref, +1 = s8 prev_ref).
-  for (uint32_t id = 0u; id < inst_count; ++id) {
+  // 1. Live per-model refcount table at track+1904 (2B/model: +0 = s8 curr_ref, +1 = s8 prev_ref).
+  for (uint32_t id = 0u; id < model_count; ++id) {
     uint8_t raw_curr = 0u, raw_prev = 0u;
     if (!read_u8(ref_begin + id * kTrackInstRefStride + 0u, raw_curr) ||
         !read_u8(ref_begin + id * kTrackInstRefStride + 1u, raw_prev)) {
@@ -298,8 +338,8 @@ inline bool ExtractFm4TrackPvsState(uint32_t track_addr, ReadU32Fn&& read_u32,
     }
   }
 
-  // 2. Mark all inst_idx referenced by any CPVSZone (zone+0/+4 u16[]) as PVS-managed,
-  //    and union any currently active zone's inst_idx list as visible.
+  // 2. Mark all model_ids referenced by any CPVSZone (zone+0/+4 u16[]) as PVS-managed,
+  //    and union any currently active zone's model_id list as visible.
   auto is_zone_active = [&](uint32_t zid) -> bool {
     for (int32_t az : out.active_zones) {
       if (az < 0) break;
@@ -324,7 +364,7 @@ inline bool ExtractFm4TrackPvsState(uint32_t track_addr, ReadU32Fn&& read_u32,
     for (uint32_t i = 0u; i < n; ++i) {
       uint16_t id = 0u;
       if (!read_u16(z_ids_begin + i * 2u, id)) break;
-      if (id < inst_count) {
+      if (id < model_count) {
         pvs_managed[id] = 1u;
         if (z_active) {
           vis_flags[id] = 1u;
@@ -335,23 +375,47 @@ inline bool ExtractFm4TrackPvsState(uint32_t track_addr, ReadU32Fn&& read_u32,
   }
 
   out.valid = true;
-  out.total_fpvs_oids = inst_count;
-  out.pvs_active = any_active_ref;
+  out.total_fpvs_oids = out.total_instances;
+  out.pvs_active = (any_active_ref && have_model_to_inst_csr);
   out.visible_oids = 0u;
   out.pvs_hidden_oids.clear();
 
-  if (any_active_ref) {
-    for (uint32_t id = 0u; id < inst_count; ++id) {
-      if (pvs_managed[id] != 0u && vis_flags[id] == 0u) {
-        out.pvs_hidden_oids.push_back(id);
+  if (any_active_ref && have_model_to_inst_csr) {
+    // 3. Translate hidden model_id (0..model_count-1) into shift-engine's exact
+    //    fm3_instances[inst_idx] world_oid space using TU4's live track+2284 CSR table.
+    //    Zero Silent Fallbacks: never emit raw model_id if CSR is missing/corrupt.
+    std::vector<uint8_t> inst_hidden(total_inst_count, 0u);
+    for (uint32_t mid = 0u; mid < model_count; ++mid) {
+      if (pvs_managed[mid] == 0u || vis_flags[mid] != 0u) continue;
+      uint32_t w_start = 0u, w_end = 0u;
+      if (!read_u32(csr_begin + mid * 4u, w_start) ||
+          !read_u32(csr_begin + (mid + 1u) * 4u, w_end)) {
+        continue;
+      }
+      if (w_start > w_end || w_end > csr_words || (w_end - w_start) > kTrackMaxInstances) {
+        continue;
+      }
+      for (uint32_t w = w_start; w < w_end; ++w) {
+        uint32_t raw_entry = 0u;
+        if (!read_u32(csr_begin + w * 4u, raw_entry)) break;
+        const uint32_t inst_idx = raw_entry & 0xFFFFu;
+        if (inst_idx < total_inst_count) {
+          inst_hidden[inst_idx] = 1u;
+        }
+      }
+    }
+    for (uint32_t inst_idx = 0u; inst_idx < total_inst_count; ++inst_idx) {
+      if (inst_hidden[inst_idx] != 0u) {
+        out.pvs_hidden_oids.push_back(inst_idx);
       } else {
         ++out.visible_oids;
       }
     }
     FinalizeHiddenWorldOids(out.pvs_hidden_oids);
   } else {
-    // Safety invariant: an unpopulated PVS refcount table NEVER hides the world.
-    out.visible_oids = inst_count;
+    // Safety invariant: an unpopulated PVS refcount table or missing CSR table
+    // NEVER hides the world with mismatched model_id/inst_idx coordinates.
+    out.visible_oids = out.total_instances;
   }
   return true;
 }

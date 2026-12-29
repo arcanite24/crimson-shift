@@ -81,23 +81,55 @@ struct MockGuestMem {
 void TestFpvsPvsExtractionAndSafetyInvariant() {
   MockGuestMem mem;
   constexpr uint32_t kTrack = 0x40000000u;
-  constexpr uint32_t kOidRefs = 0x40100000u;
+  constexpr uint32_t kModelRefs = 0x40100000u;
+  constexpr uint32_t kBaseInsts = 0x40140000u;
+  constexpr uint32_t kCsr = 0x40180000u;
   constexpr uint32_t kZones = 0x40200000u;
-  constexpr uint32_t kZ0Oids = 0x40300000u;
-  constexpr uint32_t kZ1Oids = 0x40310000u;
-  constexpr uint32_t kOidCount = 8u;
+  constexpr uint32_t kZ0Models = 0x40300000u;
+  constexpr uint32_t kZ1Models = 0x40310000u;
+  constexpr uint32_t kModelCount = 8u;
+  constexpr uint32_t kInstCount = 12u;
 
   mem.WriteSsoString(kTrack + kTrackNameStringOfs, "TopGear");
   mem.WriteU32(kTrack + kTrackRibbonIndexOfs, 2u);
   mem.WriteU32(kTrack + kTrackTodIndexOfs, 1u);
 
-  // 8 render instances in track+1904 (2B stride: +0 s8 curr_ref, +1 s8 prev_ref).
-  // Instances 0,1 active (curr_ref=1); instances 2..7 ref=0.
-  mem.WriteU32(kTrack + kTrackInstRefVecBegin, kOidRefs);
-  mem.WriteU32(kTrack + kTrackInstRefVecEnd, kOidRefs + kOidCount * kTrackInstRefStride);
-  for (uint32_t i = 0u; i < kOidCount; ++i) {
-    mem.WriteU8(kOidRefs + i * kTrackInstRefStride + 0u, (i < 2u) ? 1u : 0u);
-    mem.WriteU8(kOidRefs + i * kTrackInstRefStride + 1u, 0u);
+  // 8 render models in track+1904 (2B stride: +0 s8 curr_ref, +1 s8 prev_ref).
+  // Models 0,1 active (curr_ref=1); models 2..7 ref=0.
+  mem.WriteU32(kTrack + kTrackInstRefVecBegin, kModelRefs);
+  mem.WriteU32(kTrack + kTrackInstRefVecEnd, kModelRefs + kModelCount * kTrackInstRefStride);
+  for (uint32_t i = 0u; i < kModelCount; ++i) {
+    mem.WriteU8(kModelRefs + i * kTrackInstRefStride + 0u, (i < 2u) ? 1u : 0u);
+    mem.WriteU8(kModelRefs + i * kTrackInstRefStride + 1u, 0u);
+  }
+
+  // 12 FPVS 80B instances at track+2368/+2372 (distinct from model_count=8!).
+  mem.WriteU32(kTrack + kTrackBaseInstVecBegin, kBaseInsts);
+  mem.WriteU32(kTrack + kTrackBaseInstVecEnd, kBaseInsts + kInstCount * kTrackInstRecordStride);
+
+  // CSR table at track+2284/+2288 mapping model_id -> inst_idx (deliberately non-identity!):
+  //   model 0 -> [0]         (active)
+  //   model 1 -> [1, 2]      (active)
+  //   model 2 -> [9, 10]     (inactive PVS-managed -> MUST hide inst 9, 10 — NOT inst 2!)
+  //   model 3 -> [11]        (inactive PVS-managed -> MUST hide inst 11)
+  //   model 4 -> []          (inactive PVS-managed, 0 instances)
+  //   model 5 -> [3, 4]      (unmanaged always-visible)
+  //   model 6 -> [5, 6]      (unmanaged always-visible)
+  //   model 7 -> [7, 8]      (unmanaged always-visible)
+  const std::vector<uint32_t> csr = {
+      9u, 10u, 12u, 14u, 15u, 15u, 17u, 19u, 21u,  // 9 header offsets (model 0..8)
+      0u,                                           // model 0: inst 0
+      1u, 2u,                                       // model 1: inst 1, 2
+      0x00010009u, 0x0002000Au,                     // model 2: inst 9, 10 (upper bits masked!)
+      11u,                                          // model 3: inst 11
+      3u, 4u,                                       // model 5: inst 3, 4
+      5u, 6u,                                       // model 6: inst 5, 6
+      7u, 8u,                                       // model 7: inst 7, 8
+  };
+  mem.WriteU32(kTrack + kTrackModelToInstCsrBegin, kCsr);
+  mem.WriteU32(kTrack + kTrackModelToInstCsrEnd, kCsr + uint32_t(csr.size()) * 4u);
+  for (size_t i = 0; i < csr.size(); ++i) {
+    mem.WriteU32(kCsr + uint32_t(i) * 4u, csr[i]);
   }
 
   // Active zones at track+2960: [0, -1, ...]
@@ -107,23 +139,23 @@ void TestFpvsPvsExtractionAndSafetyInvariant() {
   }
 
   // CPVSManager at track+2332: 2 zones (84B stride).
-  // Zone 0 (active): inst_idx 0, 1 (u16[]).
-  // Zone 1 (inactive): inst_idx 2, 3, 4 (u16[]).
-  // Instances 5, 6, 7 are NOT in any PVS zone (always-visible global world geometry!).
+  // Zone 0 (active): model_id 0, 1 (u16[]).
+  // Zone 1 (inactive): model_id 2, 3, 4 (u16[]).
+  // Models 5, 6, 7 are NOT in any PVS zone (always-visible global world geometry!).
   const uint32_t pvs_mgr = kTrack + kTrackPvsManagerOfs;
   mem.WriteU32(pvs_mgr + kPvsMgrZonesBegin, kZones);
   mem.WriteU32(pvs_mgr + kPvsMgrZonesEnd, kZones + 2u * kPvsMgrZoneStride);
 
-  mem.WriteU32(kZones + 0u * kPvsMgrZoneStride + kPvsZoneInstIdsBegin, kZ0Oids);
-  mem.WriteU32(kZones + 0u * kPvsMgrZoneStride + kPvsZoneInstIdsEnd, kZ0Oids + 2u * 2u);
-  mem.WriteU16(kZ0Oids + 0u, 0u);
-  mem.WriteU16(kZ0Oids + 2u, 1u);
+  mem.WriteU32(kZones + 0u * kPvsMgrZoneStride + kPvsZoneInstIdsBegin, kZ0Models);
+  mem.WriteU32(kZones + 0u * kPvsMgrZoneStride + kPvsZoneInstIdsEnd, kZ0Models + 2u * 2u);
+  mem.WriteU16(kZ0Models + 0u, 0u);
+  mem.WriteU16(kZ0Models + 2u, 1u);
 
-  mem.WriteU32(kZones + 1u * kPvsMgrZoneStride + kPvsZoneInstIdsBegin, kZ1Oids);
-  mem.WriteU32(kZones + 1u * kPvsMgrZoneStride + kPvsZoneInstIdsEnd, kZ1Oids + 3u * 2u);
-  mem.WriteU16(kZ1Oids + 0u, 2u);
-  mem.WriteU16(kZ1Oids + 2u, 3u);
-  mem.WriteU16(kZ1Oids + 4u, 4u);
+  mem.WriteU32(kZones + 1u * kPvsMgrZoneStride + kPvsZoneInstIdsBegin, kZ1Models);
+  mem.WriteU32(kZones + 1u * kPvsMgrZoneStride + kPvsZoneInstIdsEnd, kZ1Models + 3u * 2u);
+  mem.WriteU16(kZ1Models + 0u, 2u);
+  mem.WriteU16(kZ1Models + 2u, 3u);
+  mem.WriteU16(kZ1Models + 4u, 4u);
 
   Fm4TrackPvsSnapshot snap{};
   Check(ExtractFm4TrackPvsState(
@@ -135,18 +167,32 @@ void TestFpvsPvsExtractionAndSafetyInvariant() {
   Check(snap.valid && snap.pvs_active, "PVS must be marked active");
   Check(snap.track_name == "TopGear", "track name from +1828");
   Check(snap.ribbon_index == 2u && snap.tod_index == 1u, "ribbon +3000 & ToD +5200");
-  Check(snap.total_fpvs_oids == 8u, "total FPVS instances == 8");
-  // Hidden must be EXACTLY {2, 3, 4} — OIDs 0,1 are active, OIDs 5,6,7 are always-visible!
-  Check(snap.pvs_hidden_oids.size() == 3u && snap.pvs_hidden_oids[0] == 2u &&
-            snap.pvs_hidden_oids[1] == 3u && snap.pvs_hidden_oids[2] == 4u,
-        "only inactive PVS-managed OIDs {2,3,4} may be hidden; always-visible {5,6,7} preserved");
-  Check(snap.visible_oids == 5u, "visible OIDs == 5");
+  Check(snap.total_fpvs_oids == kInstCount, "total FPVS instances == 12");
+  // Hidden must be EXACTLY inst_idx {9, 10, 11} via CSR — NOT raw model_ids {2, 3, 4}!
+  Check(snap.pvs_hidden_oids.size() == 3u && snap.pvs_hidden_oids[0] == 9u &&
+            snap.pvs_hidden_oids[1] == 10u && snap.pvs_hidden_oids[2] == 11u,
+        "hidden OIDs must be CSR-translated inst_idx {9,10,11}, never raw model_id {2,3,4}");
+  Check(snap.visible_oids == 9u, "visible instances == 9");
 
-  // Negative control: unpopulated PVS (no active refs, active_zones all -1) MUST NOT hide world!
+  // Negative control 1: missing CSR table MUST NOT silently emit raw model_ids as inst_idx!
+  mem.WriteU32(kTrack + kTrackModelToInstCsrBegin, 0u);
+  mem.WriteU32(kTrack + kTrackModelToInstCsrEnd, 0u);
+  Fm4TrackPvsSnapshot no_csr{};
+  Check(ExtractFm4TrackPvsState(
+            kTrack, [&](uint32_t a, uint32_t& v) { return mem.ReadU32(a, v); },
+            [&](uint32_t a, uint16_t& v) { return mem.ReadU16(a, v); },
+            [&](uint32_t a, uint8_t& v) { return mem.ReadU8(a, v); }, no_csr),
+        "missing CSR still returns valid struct");
+  Check(!no_csr.pvs_active && no_csr.pvs_hidden_oids.empty(),
+        "missing CSR must NEVER emit raw model_id into inst_idx hidden_world_oids");
+
+  // Restore CSR and run Negative control 2: unpopulated PVS MUST NOT hide world!
+  mem.WriteU32(kTrack + kTrackModelToInstCsrBegin, kCsr);
+  mem.WriteU32(kTrack + kTrackModelToInstCsrEnd, kCsr + uint32_t(csr.size()) * 4u);
   mem.WriteU32(kTrack + kTrackActiveZonesCurr + 0u, 0xFFFFFFFFu);
-  for (uint32_t i = 0u; i < kOidCount; ++i) {
-    mem.WriteU8(kOidRefs + i * kTrackInstRefStride + 0u, 0u);
-    mem.WriteU8(kOidRefs + i * kTrackInstRefStride + 1u, 0u);
+  for (uint32_t i = 0u; i < kModelCount; ++i) {
+    mem.WriteU8(kModelRefs + i * kTrackInstRefStride + 0u, 0u);
+    mem.WriteU8(kModelRefs + i * kTrackInstRefStride + 1u, 0u);
   }
   Fm4TrackPvsSnapshot unpop{};
   Check(ExtractFm4TrackPvsState(
@@ -154,7 +200,7 @@ void TestFpvsPvsExtractionAndSafetyInvariant() {
             [&](uint32_t a, uint16_t& v) { return mem.ReadU16(a, v); },
             [&](uint32_t a, uint8_t& v) { return mem.ReadU8(a, v); }, unpop),
         "unpopulated PVS still returns valid struct");
-  Check(!unpop.pvs_active && unpop.pvs_hidden_oids.empty() && unpop.visible_oids == kOidCount,
+  Check(!unpop.pvs_active && unpop.pvs_hidden_oids.empty() && unpop.visible_oids == kInstCount,
         "unpopulated PVS refcount table must NEVER hide the world");
 }
 

@@ -611,6 +611,34 @@ class BridgeImpl {
     OnVdSwapParity(seq, snap.valid_3d, lockstep);
   }
 
+  void RequestAsyncWorldSwitch(const std::string& target_spec, double fx, double fz, uint32_t tod) {
+    if (target_spec.empty() || !renderer_ready_.load(std::memory_order_acquire) || !api_.set_world) {
+      return;
+    }
+    {
+      std::lock_guard cl(ctx_mutex_);
+      if (target_spec == loaded_world_spec_) return;
+    }
+    if (world_switch_in_flight_.exchange(true, std::memory_order_acq_rel)) return;
+    if (world_switch_thread_.joinable()) world_switch_thread_.join();
+    world_switch_thread_ = std::thread([this, target_spec, fx, fz, tod]() {
+      std::lock_guard cl(ctx_mutex_);
+      if (ctx_ && api_.set_world && !shutting_down_.load(std::memory_order_acquire)) {
+        char werr[256]{};
+        if (api_.set_world(ctx_, target_spec.c_str(), fx, fz, werr, sizeof(werr)) == 0) {
+          loaded_world_spec_ = target_spec;
+          if (api_.reset_auto_exposure) api_.reset_auto_exposure(ctx_);
+          REXLOG_INFO("ForzaTech FM4 switched world to {} (tod_index={})", loaded_world_spec_,
+                      tod);
+        } else {
+          REXLOG_WARN("ForzaTech FM4 set_world({}) failed: {}", target_spec, werr);
+          loaded_world_spec_ = target_spec;
+        }
+      }
+      world_switch_in_flight_.store(false, std::memory_order_release);
+    });
+  }
+
   bool IsDllLoaded() const { return dll_loaded_.load(std::memory_order_acquire); }
   bool IsRendererReady() const { return renderer_ready_.load(std::memory_order_acquire); }
   bool IsNativeActive() const {
@@ -1060,29 +1088,8 @@ class BridgeImpl {
         std::lock_guard cl(ctx_mutex_);
         cur_loaded = loaded_world_spec_;
       }
-      if (snap.world_spec != cur_loaded &&
-          !world_switch_in_flight_.exchange(true, std::memory_order_acq_rel)) {
-        if (world_switch_thread_.joinable()) world_switch_thread_.join();
-        const std::string target_spec = snap.world_spec;
-        const double fx = snap.eye_d[0];
-        const double fz = snap.eye_d[2];
-        const uint32_t tod = snap.tod_index;
-        world_switch_thread_ = std::thread([this, target_spec, fx, fz, tod]() {
-          std::lock_guard cl(ctx_mutex_);
-          if (ctx_ && api_.set_world && !shutting_down_.load(std::memory_order_acquire)) {
-            char werr[256]{};
-            if (api_.set_world(ctx_, target_spec.c_str(), fx, fz, werr, sizeof(werr)) == 0) {
-              loaded_world_spec_ = target_spec;
-              if (api_.reset_auto_exposure) api_.reset_auto_exposure(ctx_);
-              REXLOG_INFO("ForzaTech FM4 switched world to {} (tod_index={})", loaded_world_spec_,
-                          tod);
-            } else {
-              REXLOG_WARN("ForzaTech FM4 set_world({}) failed: {}", target_spec, werr);
-              loaded_world_spec_ = target_spec;
-            }
-          }
-          world_switch_in_flight_.store(false, std::memory_order_release);
-        });
+      if (snap.world_spec != cur_loaded) {
+        RequestAsyncWorldSwitch(snap.world_spec, snap.eye_d[0], snap.eye_d[2], snap.tod_index);
         return false;
       }
     }
@@ -1758,6 +1765,8 @@ extern "C" REX_FUNC(__imp__sub_823147E8);  // CTrackPresentation::Render (primar
 extern "C" REX_FUNC(__imp__sub_823339F0);  // lighting.main_const_uploader
 extern "C" REX_FUNC(__imp__sub_82931408);  // CTrackPresentation::LoadTrack
 extern "C" REX_FUNC(__imp__sub_826E0E78);  // CRaceSession::LoadCollObjs
+extern "C" REX_FUNC(__imp__sub_826E0320);  // CRaceSession::Start/Reset (vtbl 0x82001F88 slot 5)
+extern "C" REX_FUNC(__imp__sub_826E3E68);  // CRaceSession::~CRaceSession (vtbl 0x82001F88 slot 0)
 
 namespace crimson::native_renderer::forzatech_bridge {
 namespace {
@@ -2018,15 +2027,22 @@ extern "C" REX_FUNC(sub_82931408) {
     (void)SafeReadGuestU32(mem, track_addr + fm4_world_oids::kTrackTodIndexOfs, tod_idx);
 
     if (!track_name.empty()) {
-      std::lock_guard olk(g_obs_mutex);
-      g_observed_track = track_name;
-      g_observed_ribbon = FormatRibbonName(ribbon_idx < 64u ? ribbon_idx : 0u);
-      g_observed_tod_index = (tod_idx < 32u) ? tod_idx : 0u;
-      ++g_observed_track_gen;
-      g_auth_lighting_store.ResetForTrackChange(g_observed_track_gen);
-      g_world_oids_store.ResetForTrackChange(g_observed_track_gen, g_observed_ribbon);
-      REXLOG_INFO("FM4 CTrackPresentation::LoadTrack observed: track={} ribbon={} tod={} gen={}",
-                  g_observed_track, g_observed_ribbon, g_observed_tod_index, g_observed_track_gen);
+      std::string new_spec;
+      uint32_t new_tod = 0u;
+      {
+        std::lock_guard olk(g_obs_mutex);
+        g_observed_track = track_name;
+        g_observed_ribbon = FormatRibbonName(ribbon_idx < 64u ? ribbon_idx : 0u);
+        g_observed_tod_index = (tod_idx < 32u) ? tod_idx : 0u;
+        ++g_observed_track_gen;
+        g_auth_lighting_store.ResetForTrackChange(g_observed_track_gen);
+        g_world_oids_store.ResetForTrackChange(g_observed_track_gen, g_observed_ribbon);
+        new_spec = g_observed_track + "/" + g_observed_ribbon;
+        new_tod = g_observed_tod_index;
+        REXLOG_INFO("FM4 CTrackPresentation::LoadTrack observed: track={} ribbon={} tod={} gen={}",
+                    g_observed_track, g_observed_ribbon, g_observed_tod_index, g_observed_track_gen);
+      }
+      g_bridge.RequestAsyncWorldSwitch(new_spec, 0.0, 0.0, new_tod);
     }
   }
 }
@@ -2038,6 +2054,23 @@ extern "C" REX_FUNC(sub_826E0E78) {
   if (session_addr) {
     g_race_session_addr.store(session_addr, std::memory_order_release);
   }
+}
+
+extern "C" REX_FUNC(sub_826E0320) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t session_addr = ctx.r3.u32;
+  __imp__sub_826E0320(ctx, base);
+  if (session_addr) {
+    g_race_session_addr.store(session_addr, std::memory_order_release);
+  }
+}
+
+extern "C" REX_FUNC(sub_826E3E68) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t session_addr = ctx.r3.u32;
+  uint32_t expected = session_addr;
+  g_race_session_addr.compare_exchange_strong(expected, 0u, std::memory_order_acq_rel);
+  __imp__sub_826E3E68(ctx, base);
 }
 
 #endif  // CRIMSON_SHIFT_HAS_FORZATECH_RENDER

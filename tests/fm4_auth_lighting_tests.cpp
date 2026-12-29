@@ -60,7 +60,12 @@ std::vector<uint8_t> MakeValidRenderCtx() {
   WriteBeF32(ctx.data() + Fm4LightingLayout::kCtxSunGainInvX, 0.25f);
   WriteBeF32(ctx.data() + Fm4LightingLayout::kCtxSunGainY, 2.5f);
   WriteBeF32(ctx.data() + Fm4LightingLayout::kCtxSunGainShadowFloorW, 0.18f);
-  // c250 sunDir (unit length), c251 sunColor, c221 ambColor
+  // sub_823339F0 final c251 sunColor = iblSunColorRGB (+608..+616) * iblDirectScale (+592)
+  WriteBeF32(ctx.data() + Fm4LightingLayout::kCtxIblDirectScale, 0.65f);
+  WriteBeF32(ctx.data() + Fm4LightingLayout::kCtxIblSunColorR, 1.0f);
+  WriteBeF32(ctx.data() + Fm4LightingLayout::kCtxIblSunColorG, 0.9f);
+  WriteBeF32(ctx.data() + Fm4LightingLayout::kCtxIblSunColorB, 0.8f);
+  // c250 sunDir (unit length), c251 raw pre-IBL sunColor, c221 ambColor
   WriteBeF32x4(ctx, Fm4LightingLayout::kCtxSunDirC250, 0.0f, 0.8f, 0.6f, 0.0f);
   WriteBeF32x4(ctx, Fm4LightingLayout::kCtxSunColorC251, 2.4f, 2.1f, 1.7f, 1.0f);
   WriteBeF32x4(ctx, Fm4LightingLayout::kCtxAmbColorC221, 0.30f, 0.36f, 0.48f, 1.0f);
@@ -111,7 +116,11 @@ void TestValidLightingExtraction() {
   Check(obs.tod_index == 2u, "discrete Multi-TOD index must propagate");
   Check(obs.dynamic_cube_logluv, "b0 LogLuv flag must propagate");
   Check(Near(obs.state.sun_dir[1], 0.8f) && Near(obs.state.sun_dir[2], 0.6f), "sunDir c250");
-  Check(Near(obs.state.sun_color[0], 2.4f), "sunColor c251");
+  Check(Near(obs.state.sun_color[0], 0.65f) && Near(obs.state.sun_color[1], 0.585f) &&
+            Near(obs.state.sun_color[2], 0.52f) && Near(obs.state.sun_color[3], 0.0f),
+        "sunColor c251 = iblSunColorRGB * iblDirectScale (sub_823339F0)");
+  Check(Near(obs.state.sky_color[0], 0.0f) && Near(obs.state.ground_color[0], 0.0f),
+        "FM4 c196/c197 remain zeroed matching live Xenos GPU");
   Check(Near(obs.state.amb_color[2], 0.48f), "ambColor c221");
   Check(Near(obs.state.v2_lightmap_col1[0], 0.14f) && Near(obs.state.v2_lightmap_col1[3], 1.0f),
         "V2LightmapColor1 c247");
@@ -135,14 +144,14 @@ void TestNegativeControlsLighting() {
   Check(!IsMainViewAuthLightingPass(2u), "mirror pass 2 must be rejected");
   Check(!IsMainViewAuthLightingPass(0u), "cubemap pass 0 must be rejected");
 
-  // NC2: NaN in sunColor must fail extraction.
+  // NC2: NaN in iblSunColorR must fail extraction.
   {
     auto ctx = MakeValidRenderCtx();
-    WriteBeF32(ctx.data() + Fm4LightingLayout::kCtxSunColorC251,
+    WriteBeF32(ctx.data() + Fm4LightingLayout::kCtxIblSunColorR,
                std::numeric_limits<float>::quiet_NaN());
     Fm4ObservedAuthLighting obs{};
     Check(!ExtractFm4AuthLightingFromRenderCtx(ctx.data(), ctx.size(), nullptr, 0u, 0u, false, obs),
-          "NaN sunColor must fail loudly");
+          "NaN iblSunColorR must fail loudly");
   }
 
   // NC3: Zero-length sunDir must fail extraction.

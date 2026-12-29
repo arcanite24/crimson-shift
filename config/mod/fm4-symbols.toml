@@ -86,6 +86,9 @@ pvs_update_zones = { address = "0x829308A0", confidence = "confirmed", source = 
 pvs_cull_and_submit = { address = "0x82930BC0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 pvs_query_helper = { address = "0x82930410", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 smash_race_load_collobjs = { address = "0x826E0E78", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+smash_race_session_vtbl = { address = "0x82001F88", confidence = "confirmed", source = "generated TU4 PPC (sub_826E3C88)" }
+smash_race_session_start = { address = "0x826E0320", confidence = "confirmed", source = "generated TU4 PPC (CRaceSession vtbl slot 5)" }
+smash_race_session_dtor = { address = "0x826E3E68", confidence = "confirmed", source = "generated TU4 PPC (CRaceSession vtbl slot 0)" }
 smash_world_man_ctor = { address = "0x8246B858", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 smash_game_man_ctor = { address = "0x8241C788", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 smash_world_coll_obj_ctor = { address = "0x824671F0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }

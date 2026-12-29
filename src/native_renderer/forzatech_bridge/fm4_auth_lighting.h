@@ -40,6 +40,14 @@ struct Fm4LightingLayout {
   static constexpr uint32_t kCtxSunGainZ = 568u;            // c214.z
   static constexpr uint32_t kCtxSunGainInvX = 572u;         // c214.x = 1.0f / f32[+572]
   static constexpr uint32_t kCtxSunGainY = 576u;            // c214.y
+  // Verified sub_823339F0 (crimson_shift_recomp.46.cpp:7582..7664):
+  // TU4 unconditionally overwrites VS/PS c251 (sunColor) with
+  //   [f32[+608]*f32[+592], f32[+612]*f32[+592], f32[+616]*f32[+592], 0.0f]
+  // i.e. iblSunColorRGB * iblDirectScale from TrackSettings.xml.
+  static constexpr uint32_t kCtxIblDirectScale = 592u;      // iblDirectScale
+  static constexpr uint32_t kCtxIblSunColorR = 608u;        // iblSunColorR
+  static constexpr uint32_t kCtxIblSunColorG = 612u;        // iblSunColorG
+  static constexpr uint32_t kCtxIblSunColorB = 616u;        // iblSunColorB
   static constexpr uint32_t kCtxBrightScaleC249Z = 624u;    // TimeGain.z
   static constexpr uint32_t kCtxGlobalSpecC249W = 628u;     // TimeGain.w (GlobalSpecularLevel)
   static constexpr uint32_t kCtxSunGainShadowFloorW = 632u; // c214.w (shadow specular floor)
@@ -190,6 +198,20 @@ inline bool ExtractFm4AuthLightingFromRenderCtx(const uint8_t* be_render_ctx,
   detail::ReadBeF32x4(be_render_ctx, Fm4LightingLayout::kCtxSkyScaleC222, c222);
   detail::ReadBeF32x4(be_render_ctx, Fm4LightingLayout::kCtxSunDirC250, c250);
   detail::ReadBeF32x4(be_render_ctx, Fm4LightingLayout::kCtxSunColorC251, c251);
+  // Verified sub_823339F0 (lines 7582..7664): final VS/PS c251 sunColor is
+  // iblSunColorRGB (+608/+612/+616) * iblDirectScale (+592), w = 0.0f.
+  const float ibl_direct_scale =
+      detail::ReadBeF32Bytes(be_render_ctx + Fm4LightingLayout::kCtxIblDirectScale);
+  const float ibl_sun[3] = {
+      detail::ReadBeF32Bytes(be_render_ctx + Fm4LightingLayout::kCtxIblSunColorR),
+      detail::ReadBeF32Bytes(be_render_ctx + Fm4LightingLayout::kCtxIblSunColorG),
+      detail::ReadBeF32Bytes(be_render_ctx + Fm4LightingLayout::kCtxIblSunColorB),
+  };
+  if (!std::isfinite(ibl_direct_scale) || !detail::Finite3(ibl_sun)) return false;
+  c251[0] = ibl_sun[0] * ibl_direct_scale;
+  c251[1] = ibl_sun[1] * ibl_direct_scale;
+  c251[2] = ibl_sun[2] * ibl_direct_scale;
+  c251[3] = 0.0f;
   detail::ReadBeF32x4(be_render_ctx, Fm4LightingLayout::kCtxAmbColorC221, c221);
   detail::ReadBeF32x4(be_render_ctx, Fm4LightingLayout::kCtxFogConstsC241, c241);
   detail::ReadBeF32x4(be_render_ctx, Fm4LightingLayout::kCtxFogColorC242, c242);
@@ -232,10 +254,11 @@ inline bool ExtractFm4AuthLightingFromRenderCtx(const uint8_t* be_render_ctx,
   std::memcpy(s.sun_dir, c250, sizeof(s.sun_dir));
   std::memcpy(s.sun_color, c251, sizeof(s.sun_color));
   std::memcpy(s.amb_color, c221, sizeof(s.amb_color));
-  // FM4 circuits & Homespaces carry no FH1 c196/c197 hemisphere pair: populate
-  // sky_color from ambColor (c221) and ground_color from V2LightmapColor1 (c247).
-  std::memcpy(s.sky_color, c221, sizeof(s.sky_color));
-  std::memcpy(s.ground_color, c247, sizeof(s.ground_color));
+  // Verified on live Xenos FM4 FH1FRM01 captures (1544/1544 world draws):
+  // FM4 does NOT populate FH1's c196 (sky_color) / c197 (ground_color) registers
+  // (both remain [0, 0, 0, 0]); FM4 ambient/lightmap/SH live in c221/c247/c248/sh_l1.
+  s.sky_color[0] = s.sky_color[1] = s.sky_color[2] = s.sky_color[3] = 0.0f;
+  s.ground_color[0] = s.ground_color[1] = s.ground_color[2] = s.ground_color[3] = 0.0f;
   // FM4 exponential-2 fog (ROAD_BLND_DIFF_SPEC_3 VS[0]+PS[3]):
   //   fogFactor = saturate(1 - exp2(-FogConsts.w * max(dist - FogConsts.x, 0)))
   std::memcpy(s.fog_consts, c241, sizeof(s.fog_consts));
