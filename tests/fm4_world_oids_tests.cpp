@@ -306,12 +306,21 @@ void TestSmashablesTopGearBowlingAndZeroHideSpheres() {
   mem.WriteU32(kWorldVec + 4u, kObj1);
   mem.WriteU32(kWorldVec + 8u, kObj2);
 
-  // GameMan (Top Gear Car Bowling pins): 1 disturbed bowling pin (OID 77).
+  // GameMan (Top Gear Car Bowling pins):
+  //   - Pin0 (disturbed=1, y=2.0, OID 77): emitted + OID 77 in disturbed_oids.
+  //   - Pin1 (standing disturbed=0, y=-0.75, OID 252): MUST BE EMITTED even with disturbed=0!
+  //   - Pin2 (underground pool disturbed=0, y=-2000.0, OID 252): MUST BE FILTERED OUT!
   constexpr uint32_t kPin0 = 0x50301000u;
+  constexpr uint32_t kPin1 = 0x50301400u;
+  constexpr uint32_t kPin2 = 0x50301800u;
   write_coll_obj(kPin0, kGameCollObjVtable, 77u, 1u, 0x51004000u, 50.0f, 2.0f, -15.0f);
+  write_coll_obj(kPin1, kGameCollObjVtable, 252u, 0u, 0x51005000u, 18.0f, -0.75f, 30.0f);
+  write_coll_obj(kPin2, kGameCollObjVtable, 252u, 0u, 0x51006000u, 0.0f, -2000.0f, 0.0f);
   mem.WriteU32(kGameMan + kGameCollManVecBegin, kGameVec);
-  mem.WriteU32(kGameMan + kGameCollManVecEnd, kGameVec + 1u * 4u);
+  mem.WriteU32(kGameMan + kGameCollManVecEnd, kGameVec + 3u * 4u);
   mem.WriteU32(kGameVec + 0u, kPin0);
+  mem.WriteU32(kGameVec + 4u, kPin1);
+  mem.WriteU32(kGameVec + 8u, kPin2);
 
   Fm4CollObjSnapshot snap{};
   Check(ExtractFm4WorldCollObjs(
@@ -320,17 +329,69 @@ void TestSmashablesTopGearBowlingAndZeroHideSpheres() {
             [&](uint32_t a, float& v) { return mem.ReadF32(a, v); }, false, snap),
         "valid CWorldCollObjMan + CGameCollObjMan must extract");
 
-  Check(snap.valid && snap.total_coll_objs == 3u && snap.disturbed_coll_objs == 2u,
-        "must count 3 valid collobjs (ignoring bogus vtable) and 2 disturbed");
+  Check(snap.valid && snap.total_coll_objs == 5u && snap.disturbed_coll_objs == 2u,
+        "must count 5 valid collobjs (ignoring bogus vtable) and 2 disturbed");
   Check(snap.disturbed_oids.size() == 2u && snap.disturbed_oids[0] == 42u &&
             snap.disturbed_oids[1] == 77u,
-        "only disturbed OIDs {42, 77} emitted; undisturbed OID 43 & bogus vtable 44 excluded");
-  Check(snap.bodies.size() == 2u, "2 live smashable bodies emitted");
+        "only disturbed OIDs {42, 77} emitted; undisturbed CWorldCollObj 43, standing CGameCollObj 252, & bogus 44 excluded");
+  Check(snap.bodies.size() == 3u,
+        "3 live bodies emitted: disturbed WorldObj 42 + disturbed GameObj 77 + standing GameObj 252 (underground y=-2000 excluded)");
   for (const auto& b : snap.bodies) {
     Check(b.hide_radius == 0.0f, "ZERO spatial hide-spheres: hide_radius MUST be 0.0f");
+    Check(b.pos[1] > kGameCollObjMinActiveY, "underground y=-2000 pool entry must never be emitted");
   }
-  Check(Near(snap.bodies[0].pos[0], 12.5f) && Near(snap.bodies[1].pos[0], 50.0f),
-        "live Havok body world positions extracted via ICollObj - 2400");
+  Check(Near(snap.bodies[0].pos[0], 12.5f) && Near(snap.bodies[1].pos[0], 50.0f) &&
+            Near(snap.bodies[2].pos[0], 18.0f) && Near(snap.bodies[2].pos[1], -0.75f),
+        "live Havok body world positions extracted including standing Top Gear Bowling pin at y=-0.75");
+
+  // Nearest-first distance sorting test + negative control over > 384 active CGameCollObj pins:
+  MockGuestMem mem2;
+  constexpr uint32_t kSess2 = 0x52000000u;
+  constexpr uint32_t kGameMan2 = 0x52010000u;
+  constexpr uint32_t kGameVec2 = 0x52020000u;
+  constexpr uint32_t kNumPins = 400u;
+  mem2.WriteU32(kSess2 + kRaceSessionWorldCollManOfs, 0u);
+  mem2.WriteU32(kSess2 + kRaceSessionGameCollManOfs, kGameMan2);
+  mem2.WriteU32(kGameMan2 + kGameCollManVecBegin, kGameVec2);
+  mem2.WriteU32(kGameMan2 + kGameCollManVecEnd, kGameVec2 + kNumPins * 4u);
+  for (uint32_t i = 0u; i < kNumPins; ++i) {
+    const uint32_t obj = 0x52100000u + i * 0x100u;
+    const uint32_t icoll = 0x53000000u + i * 0x1000u;
+    mem2.WriteU32(kGameVec2 + i * 4u, obj);
+    mem2.WriteU32(obj + 0u, kGameCollObjVtable);
+    mem2.WriteU32(obj + kCollObjICollOfs, icoll);
+    mem2.WriteU32(obj + kCollObjTrackObjIdOfs, 252u);
+    mem2.WriteU8(obj + kCollObjDisturbedOfs, 0u);
+    // Place pins in REVERSE distance order: i=0 is farthest (x=400m), i=399 is closest (x=1m)!
+    const float x = float(kNumPins - i);
+    mem2.WriteF32(obj + kCollObjOriginPosOfs + 0u, x);
+    mem2.WriteF32(obj + kCollObjOriginPosOfs + 4u, -0.75f);
+    mem2.WriteF32(obj + kCollObjOriginPosOfs + 8u, 0.0f);
+    const uint32_t ccoll = icoll - kCollObjDeltaFromIColl;
+    mem2.WriteF32(ccoll + kCollObjPosOfs + 0u, x);
+    mem2.WriteF32(ccoll + kCollObjPosOfs + 4u, -0.75f);
+    mem2.WriteF32(ccoll + kCollObjPosOfs + 8u, 0.0f);
+    mem2.WriteF32(ccoll + kCollObjBasisRxOfs + 0u, 1.0f);
+    mem2.WriteF32(ccoll + kCollObjBasisRxOfs + 4u, 0.0f);
+    mem2.WriteF32(ccoll + kCollObjBasisRxOfs + 8u, 0.0f);
+    mem2.WriteF32(ccoll + kCollObjBasisRyOfs + 0u, 0.0f);
+    mem2.WriteF32(ccoll + kCollObjBasisRyOfs + 4u, 1.0f);
+    mem2.WriteF32(ccoll + kCollObjBasisRyOfs + 8u, 0.0f);
+    mem2.WriteF32(ccoll + kCollObjBasisRzOfs + 0u, 0.0f);
+    mem2.WriteF32(ccoll + kCollObjBasisRzOfs + 4u, 0.0f);
+    mem2.WriteF32(ccoll + kCollObjBasisRzOfs + 8u, 1.0f);
+  }
+  const float cam_ref[3] = {0.0f, 0.0f, 0.0f};
+  Fm4CollObjSnapshot sorted_snap{};
+  Check(ExtractFm4WorldCollObjs(
+            kSess2, [&](uint32_t a, uint32_t& v) { return mem2.ReadU32(a, v); },
+            [&](uint32_t a, uint8_t& v) { return mem2.ReadU8(a, v); },
+            [&](uint32_t a, float& v) { return mem2.ReadF32(a, v); }, false, sorted_snap, cam_ref),
+        "400 standing CGameCollObj pins must extract and distance-sort");
+  Check(sorted_snap.bodies.size() == kMaxSmashableBodies,
+        "bodies must cap at ABI v30 capacity (384)");
+  Check(Near(sorted_snap.bodies[0].pos[0], 1.0f) && Near(sorted_snap.bodies[383].pos[0], 384.0f),
+        "nearest-first sort must keep closest 384 pins (1m..384m) and drop farthest 16 (385m..400m)");
 }
 
 void TestDrivingLineExtractionAndNegativeControls() {

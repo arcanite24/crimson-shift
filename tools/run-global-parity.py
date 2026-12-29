@@ -274,7 +274,7 @@ def main() -> int:
     summary, top_defects = compute_global_summary(suite_reports, spec_map, args.out_dir)
 
     global_report: dict[str, Any] = {
-        "schema": "cobalt-shift.global-parity-report.v2",
+        "schema": "crimson-shift.global-parity-report.v2",
         "utc": datetime.now(timezone.utc).isoformat(),
         "state_root": str(args.state_root),
         "quality_preset": args.quality_preset,

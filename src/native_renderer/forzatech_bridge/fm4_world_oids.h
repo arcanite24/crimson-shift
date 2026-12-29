@@ -127,7 +127,11 @@ inline constexpr uint32_t kRaceLineSplineLatScaleOfs = 292u;  // float* SoA late
 inline constexpr uint32_t kRaceLineMaxVertices = 4096u;
 
 inline constexpr size_t kMaxHiddenWorldOids = 16384u;
-inline constexpr size_t kMaxSmashableBodies = 128u;
+// Matches shift-engine ABI v30 step_guest_smashables cap (forzatech_guest_smashables.cpp:161).
+inline constexpr size_t kMaxSmashableBodies = 384u;
+// Top Gear Bowling parks inactive pooled CGameCollObj instances underground at y = -2000.0;
+// active runway pins sit near track elevation (y ~ -0.75).
+inline constexpr float kGameCollObjMinActiveY = -100.0f;
 
 inline void BasisRowsToQuatFm4(const float rx[3], const float ry[3], const float rz[3],
                                float out_q[4]) {
@@ -478,14 +482,19 @@ struct Fm4CollObjSnapshot {
   std::vector<ShiftSmashableBodyState> bodies;
 };
 
-// Reads disturbed FM4 CWorldCollObj (vtbl 0x820029DC) and CGameCollObj (vtbl
-// 0x8201809C, Top Gear Bowling pins/cones/gates) from CRaceSession + 124 / + 128.
-// Emits exact FPVS 0x1B track_obj_id into disturbed_oids and sets hide_radius = 0.0f
-// (ZERO spatial hide-spheres!). Rejects corrupt vectors/vtables loudly.
+// Reads FM4 CWorldCollObj (vtbl 0x820029DC, static track props at CRaceSession+124)
+// and CGameCollObj (vtbl 0x8201809C, dynamically spawned Top Gear Bowling pins/cones
+// at CRaceSession+128).
+// - Static CWorldCollObj: emitted only when disturbed != 0 (undisturbed copies live in .pvs).
+// - Dynamic CGameCollObj: emitted even when disturbed == 0 whenever pos.y > -100.0f
+//   (filters out y = -2000.0 underground pool entries).
+// - Bodies are distance-sorted nearest-first to ref_pos (when provided) up to
+//   kMaxSmashableBodies (384). Sets hide_radius = 0.0f (ZERO spatial hide-spheres!).
 template <typename ReadU32Fn, typename ReadU8Fn, typename ReadF32Fn>
 inline bool ExtractFm4WorldCollObjs(uint32_t race_session_addr, ReadU32Fn&& read_u32,
                                     ReadU8Fn&& read_u8, ReadF32Fn&& read_f32,
-                                    bool negate_world_z, Fm4CollObjSnapshot& out) {
+                                    bool negate_world_z, Fm4CollObjSnapshot& out,
+                                    const float* ref_pos = nullptr) {
   out = {};
   if (!race_session_addr) return false;
 
@@ -502,7 +511,7 @@ inline bool ExtractFm4WorldCollObjs(uint32_t race_session_addr, ReadU32Fn&& read
   seen_objs.reserve(256u);
 
   auto scan_manager = [&](uint32_t man_addr, uint32_t vec_begin_ofs, uint32_t vec_end_ofs,
-                          uint32_t slot_base) {
+                          uint32_t slot_base, bool is_game_coll_man) {
     if (!man_addr) return;
     uint32_t vec_begin = 0u, vec_end = 0u;
     if (!read_u32(man_addr + vec_begin_ofs, vec_begin) ||
@@ -519,7 +528,7 @@ inline bool ExtractFm4WorldCollObjs(uint32_t race_session_addr, ReadU32Fn&& read
     const uint32_t count = (vec_end - vec_begin) >> 2;
     if (count > kWorldCollMaxObjs) return;
     any_manager_valid = true;
-    if (slot_base == 0u) out.world_man_count = count;
+    if (!is_game_coll_man) out.world_man_count = count;
     else out.game_man_count = count;
 
     for (uint32_t i = 0u; i < count; ++i) {
@@ -534,18 +543,20 @@ inline bool ExtractFm4WorldCollObjs(uint32_t race_session_addr, ReadU32Fn&& read
 
       ++out.total_coll_objs;
 
+      const bool is_dynamic_game_obj = (is_game_coll_man && vtbl == kGameCollObjVtable);
       uint8_t disturbed = 0u;
-      if (!read_u8(obj_addr + kCollObjDisturbedOfs, disturbed) || disturbed == 0u) continue;
+      if (!read_u8(obj_addr + kCollObjDisturbedOfs, disturbed)) continue;
+      if (!is_dynamic_game_obj && disturbed == 0u) continue;
 
       uint32_t track_obj_id = 0xFFFFFFFFu;
       if (!read_u32(obj_addr + kCollObjTrackObjIdOfs, track_obj_id)) continue;
 
-      ++out.disturbed_coll_objs;
-      if (track_obj_id < kTrackMaxFpvsOids) {
-        out.disturbed_oids.push_back(track_obj_id);
+      if (disturbed != 0u) {
+        ++out.disturbed_coll_objs;
+        if (track_obj_id < kTrackMaxFpvsOids) {
+          out.disturbed_oids.push_back(track_obj_id);
+        }
       }
-
-      if (out.bodies.size() >= kMaxSmashableBodies) continue;
 
       float origin[3]{};
       bool has_origin = true;
@@ -576,6 +587,9 @@ inline bool ExtractFm4WorldCollObjs(uint32_t race_session_addr, ReadU32Fn&& read
         }
       }
       if (!pose_ok) continue;
+
+      // Filter out underground pooled CGameCollObj instances (e.g. y = -2000.0 in Top Gear Bowling).
+      if (is_dynamic_game_obj && pos[1] <= kGameCollObjMinActiveY) continue;
 
       const float rx_adj[3] = {rx[0], rx[1], rx[2] * zsf};
       const float ry_adj[3] = {ry[0], ry[1], ry[2] * zsf};
@@ -616,13 +630,30 @@ inline bool ExtractFm4WorldCollObjs(uint32_t race_session_addr, ReadU32Fn&& read
   };
 
   if (has_world_man) {
-    scan_manager(world_man, kWorldCollManVecBegin, kWorldCollManVecEnd, 0u);
+    scan_manager(world_man, kWorldCollManVecBegin, kWorldCollManVecEnd, 0u, false);
   }
   if (has_game_man) {
-    scan_manager(game_man, kGameCollManVecBegin, kGameCollManVecEnd, 1024u);
+    scan_manager(game_man, kGameCollManVecBegin, kGameCollManVecEnd, 1024u, true);
   }
 
   if (!any_manager_valid) return false;
+  if (out.bodies.size() > kMaxSmashableBodies) {
+    if (ref_pos && std::isfinite(ref_pos[0]) && std::isfinite(ref_pos[1]) &&
+        std::isfinite(ref_pos[2])) {
+      auto dist2 = [ref_pos](const ShiftSmashableBodyState& b) -> float {
+        const float dx = b.pos[0] - ref_pos[0];
+        const float dy = b.pos[1] - ref_pos[1];
+        const float dz = b.pos[2] - ref_pos[2];
+        return dx * dx + dy * dy + dz * dz;
+      };
+      std::partial_sort(out.bodies.begin(), out.bodies.begin() + kMaxSmashableBodies,
+                        out.bodies.end(),
+                        [&](const ShiftSmashableBodyState& a, const ShiftSmashableBodyState& b) {
+                          return dist2(a) < dist2(b);
+                        });
+    }
+    out.bodies.resize(kMaxSmashableBodies);
+  }
   FinalizeHiddenWorldOids(out.disturbed_oids);
   out.valid = true;
   return true;

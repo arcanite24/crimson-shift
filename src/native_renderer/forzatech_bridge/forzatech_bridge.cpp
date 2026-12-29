@@ -2507,7 +2507,8 @@ class BridgeImpl {
 BridgeImpl g_bridge;
 
 // Poll M3 guest-authoritative PVS, smashables, and driving line on main-camera track render.
-void PollM3WorldOidsFromGuest(rex::memory::Memory* mem, uint32_t track_addr, uint64_t seq) {
+void PollM3WorldOidsFromGuest(rex::memory::Memory* mem, uint32_t track_addr, uint64_t seq,
+                              const float* ref_eye_pos) {
   if (!mem || !track_addr) return;
   auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
   auto rd_u16 = [mem](uint32_t a, uint16_t& v) { return SafeReadGuestU16(mem, a, v); };
@@ -2555,7 +2556,8 @@ void PollM3WorldOidsFromGuest(rex::memory::Memory* mem, uint32_t track_addr, uin
     if (race_sess) {
       fm4_world_oids::Fm4CollObjSnapshot coll{};
       if (fm4_world_oids::ExtractFm4WorldCollObjs(
-              race_sess, rd_u32, rd_u8, rd_f32, REXCVAR_GET(crimson_native_negate_world_z), coll)) {
+              race_sess, rd_u32, rd_u8, rd_f32, REXCVAR_GET(crimson_native_negate_world_z), coll,
+              ref_eye_pos)) {
         g_world_oids_store.PublishCollObjs(coll, tgen, ribbon, seq);
         static std::atomic<uint64_t> last_coll_sig{0u};
         const uint64_t csig = (tgen << 32) ^ (uint64_t(coll.total_coll_objs) << 16) ^
@@ -3105,23 +3107,37 @@ void ObserveTrackRenderEntry(uint32_t track_addr, uint32_t view_addr, uint32_t r
   (void)SafeReadGuestU32(mem, track_addr + Fm4LightingLayout::kTrackTodIndexOfs, out_tod_idx);
 
   float v_mat[16]{}, p_mat[16]{};
+  float ref_eye[3]{};
+  bool have_ref_eye = false;
   if (SafeReadGuestMat4(mem, view_addr + 80u, v_mat) &&
       SafeReadGuestMat4(mem, view_addr + 208u, p_mat)) {
-    std::lock_guard clk(g_obs_cam.mtx);
-    std::memcpy(g_obs_cam.view_mat, v_mat, sizeof(v_mat));
-    std::memcpy(g_obs_cam.proj_mat, p_mat, sizeof(p_mat));
-    g_obs_cam.frame_stamp = g_vdswap_seq.load(std::memory_order_acquire);
-    const bool first_cam = !g_obs_cam.valid;
-    g_obs_cam.valid = true;
-    if (first_cam) {
-      REXLOG_INFO(
-          "FM4 main camera observed (pass={}, flags=0x{:X}, v_row0=[{:.3f},{:.3f},{:.3f}], "
-          "p0={:.3f}, p5={:.3f}, p10={:.4f}, p14={:.4f})",
-          pass_type, render_flags, v_mat[0], v_mat[4], v_mat[8], p_mat[0], p_mat[5], p_mat[10],
-          p_mat[14]);
+    {
+      std::lock_guard clk(g_obs_cam.mtx);
+      std::memcpy(g_obs_cam.view_mat, v_mat, sizeof(v_mat));
+      std::memcpy(g_obs_cam.proj_mat, p_mat, sizeof(p_mat));
+      g_obs_cam.frame_stamp = g_vdswap_seq.load(std::memory_order_acquire);
+      const bool first_cam = !g_obs_cam.valid;
+      g_obs_cam.valid = true;
+      if (first_cam) {
+        REXLOG_INFO(
+            "FM4 main camera observed (pass={}, flags=0x{:X}, v_row0=[{:.3f},{:.3f},{:.3f}], "
+            "p0={:.3f}, p5={:.3f}, p10={:.4f}, p14={:.4f})",
+            pass_type, render_flags, v_mat[0], v_mat[4], v_mat[8], p_mat[0], p_mat[5], p_mat[10],
+            p_mat[14]);
+      }
+    }
+    double vp_tmp[16]{}, eye_tmp[3]{};
+    float fov_tmp = 0.0f, zn_tmp = 0.0f, zf_tmp = 0.0f, p0_tmp = 0.0f, p5_tmp = 0.0f;
+    if (BuildVulkanVpFromGuestView(v_mat, p_mat, REXCVAR_GET(crimson_native_negate_world_z),
+                                   vp_tmp, eye_tmp, fov_tmp, zn_tmp, zf_tmp, p0_tmp, p5_tmp)) {
+      ref_eye[0] = static_cast<float>(eye_tmp[0]);
+      ref_eye[1] = static_cast<float>(eye_tmp[1]);
+      ref_eye[2] = static_cast<float>(eye_tmp[2]);
+      have_ref_eye = true;
     }
   }
-  PollM3WorldOidsFromGuest(mem, track_addr, g_vdswap_seq.load(std::memory_order_acquire));
+  PollM3WorldOidsFromGuest(mem, track_addr, g_vdswap_seq.load(std::memory_order_acquire),
+                           have_ref_eye ? ref_eye : nullptr);
   out_is_main_lighting = !check_fog_mask || ((render_flags & 0x33u) != 0u);
 }
 
