@@ -43,6 +43,12 @@
 #include "native_audio/forzatech_audio_bridge.h"
 #include "native_renderer/forzatech_bridge/bridge_view_policy.h"
 #include "native_renderer/forzatech_bridge/coherent_pose_snapshot.h"
+#include "native_renderer/forzatech_bridge/ui4_stream_latch.h"
+#include "native_renderer/ui4_bridge/ui4_passive_hooks.h"
+
+namespace crimson::guest_native::ui4_passive {
+void FlushUi4FrameForVdSwap(uint64_t source_frame_seq);
+}
 #include "native_renderer/forzatech_bridge/fm4_promotion_m8.h"
 #include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
 #include "stall_dump.h"
@@ -338,11 +344,20 @@ struct RenderApi {
   decltype(&shift_render_prewarm_car) prewarm_car = nullptr;
   decltype(&shift_render_set_car_livery_blocks) set_car_livery_blocks = nullptr;
   decltype(&shift_render_set_car_livery_rgba) set_car_livery_rgba = nullptr;
+  decltype(&shift_render_compose_car_livery) compose_car_livery = nullptr;
   decltype(&shift_render_clear_car_livery) clear_car_livery = nullptr;
   decltype(&shift_render_set_car_digital_gauge_blocks) set_car_digital_gauge_blocks = nullptr;
   decltype(&shift_render_set_car_digital_gauge_rgba) set_car_digital_gauge_rgba = nullptr;
   decltype(&shift_render_clear_car_digital_gauge) clear_car_digital_gauge = nullptr;
   decltype(&shift_render_set_car_damage_ex) set_car_damage_ex = nullptr;
+  decltype(&shift_render_submit_ui4_stream) submit_ui4_stream = nullptr;
+  decltype(&shift_render_car_thumbnail_rgba) car_thumbnail_rgba = nullptr;
+  decltype(&shift_fmv_open_file) fmv_open_file = nullptr;
+  decltype(&shift_fmv_open_vfs) fmv_open_vfs = nullptr;
+  decltype(&shift_fmv_close) fmv_close = nullptr;
+  decltype(&shift_fmv_update) fmv_update = nullptr;
+  decltype(&shift_fmv_read_audio_stereo) fmv_read_audio_stereo = nullptr;
+  decltype(&shift_fmv_record_frame) fmv_record_frame = nullptr;
   decltype(&shift_render_set_session_recording) set_session_recording = nullptr;
   decltype(&shift_render_drain_missing_events) drain_missing_events = nullptr;
 
@@ -412,6 +427,8 @@ struct RenderApi {
         sym("shift_render_set_car_livery_blocks"));
     set_car_livery_rgba =
         reinterpret_cast<decltype(set_car_livery_rgba)>(sym("shift_render_set_car_livery_rgba"));
+    compose_car_livery =
+        reinterpret_cast<decltype(compose_car_livery)>(sym("shift_render_compose_car_livery"));
     clear_car_livery =
         reinterpret_cast<decltype(clear_car_livery)>(sym("shift_render_clear_car_livery"));
     set_car_digital_gauge_blocks = reinterpret_cast<decltype(set_car_digital_gauge_blocks)>(
@@ -422,6 +439,18 @@ struct RenderApi {
         sym("shift_render_clear_car_digital_gauge"));
     set_car_damage_ex =
         reinterpret_cast<decltype(set_car_damage_ex)>(sym("shift_render_set_car_damage_ex"));
+    submit_ui4_stream =
+        reinterpret_cast<decltype(submit_ui4_stream)>(sym("shift_render_submit_ui4_stream"));
+    car_thumbnail_rgba =
+        reinterpret_cast<decltype(car_thumbnail_rgba)>(sym("shift_render_car_thumbnail_rgba"));
+    fmv_open_file = reinterpret_cast<decltype(fmv_open_file)>(sym("shift_fmv_open_file"));
+    fmv_open_vfs = reinterpret_cast<decltype(fmv_open_vfs)>(sym("shift_fmv_open_vfs"));
+    fmv_close = reinterpret_cast<decltype(fmv_close)>(sym("shift_fmv_close"));
+    fmv_update = reinterpret_cast<decltype(fmv_update)>(sym("shift_fmv_update"));
+    fmv_read_audio_stereo =
+        reinterpret_cast<decltype(fmv_read_audio_stereo)>(sym("shift_fmv_read_audio_stereo"));
+    fmv_record_frame =
+        reinterpret_cast<decltype(fmv_record_frame)>(sym("shift_fmv_record_frame"));
     set_session_recording = reinterpret_cast<decltype(set_session_recording)>(
         sym("shift_render_set_session_recording"));
     drain_missing_events = reinterpret_cast<decltype(drain_missing_events)>(
@@ -461,11 +490,20 @@ struct RenderApi {
     prewarm_car = nullptr;
     set_car_livery_blocks = nullptr;
     set_car_livery_rgba = nullptr;
+    compose_car_livery = nullptr;
     clear_car_livery = nullptr;
     set_car_digital_gauge_blocks = nullptr;
     set_car_digital_gauge_rgba = nullptr;
     clear_car_digital_gauge = nullptr;
     set_car_damage_ex = nullptr;
+    submit_ui4_stream = nullptr;
+    car_thumbnail_rgba = nullptr;
+    fmv_open_file = nullptr;
+    fmv_open_vfs = nullptr;
+    fmv_close = nullptr;
+    fmv_update = nullptr;
+    fmv_read_audio_stereo = nullptr;
+    fmv_record_frame = nullptr;
     set_session_recording = nullptr;
     drain_missing_events = nullptr;
   }
@@ -671,6 +709,11 @@ class BridgeImpl {
     bool exposure_reset = false;
     bool draw_native_hud = false;
     bool separate_hud_overlay = false;
+    bool allow_2d_ui4_only = false;
+    bool ui4_owns_hud = false;
+    bool ui4_lockstep_exact = false;
+    bool is_fmv = false;
+    uint64_t ui4_frame_seq = 0u;
     uint32_t compare_mode = 0u;
     float jitter_x = 0.0f;
     float jitter_y = 0.0f;
@@ -694,6 +737,18 @@ class BridgeImpl {
     }
 
     const std::string mode = REXCVAR_GET(crimson_native_renderer);
+    const uint32_t bypass_stage = REXCVAR_GET(crimson_native_renderer_bypass_stage);
+    const uint32_t cfg_cmp = REXCVAR_GET(crimson_native_renderer_compare);
+    const bool stage5_boot = (mode == "native") && (bypass_stage >= 5u) && (cfg_cmp == 0u) &&
+                             !IsParityBundleConfigured();
+    ui4_bridge::Ui4PassiveBridge::Instance().SetNativeExecutorReady(stage5_boot);
+    if (stage5_boot) {
+      last_readback_exempt_ = 0;
+      readback_exempt_active_.store(false, std::memory_order_release);
+      rex::cvar::SetFlagByName("fh1_readback_resolve_sizes", "");
+      rex::cvar::SetFlagByName("fh1_readback_enclosing_sizes", "");
+      SetBypassState(true, true);
+    }
     REXLOG_INFO(
         "ForzaTech FM4 render bridge installed (ABI v{}, title=SHIFT_TITLE_FM4, mode={}, "
         "stage={}, game_root={}, tu={}, disc2={})",
@@ -1024,15 +1079,26 @@ class BridgeImpl {
         } else if (frames_since_track_load_ < 1000000u) {
           ++frames_since_track_load_;
         }
+        const uint32_t cfg_cmp_rb = REXCVAR_GET(crimson_native_renderer_compare);
+        const uint32_t cap_st_rb = dual_cap_state_.load(std::memory_order_acquire);
+        const bool parity_rb = ShouldForceLockstepForParity(seq);
+        const uint32_t stage_rb = REXCVAR_GET(crimson_native_renderer_bypass_stage);
+        const bool ui4_elide_rb = ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled();
+        const bool stage5_zx_rb = ShouldEnableStage5ZeroXenos(
+            REXCVAR_GET(crimson_native_renderer) == "native", stage_rb, ui4_elide_rb,
+            (cfg_cmp_rb == 0u && (cap_st_rb != 0u || parity_rb)) ? 3u : cfg_cmp_rb,
+            cap_st_rb != 0u, parity_rb);
         const bool want_exempt = ShouldEnableReadbackExemptions(
             ui_flags.menu_or_livery_active, snap.is_showroom, player_cockpit,
-            frames_since_track_load_, 60u);
+            frames_since_track_load_, 60u, stage5_zx_rb);
         const int want_int = want_exempt ? 1 : 0;
         if (last_readback_exempt_ != want_int) {
           last_readback_exempt_ = want_int;
           readback_exempt_active_.store(want_exempt, std::memory_order_release);
           rex::cvar::SetFlagByName("fh1_readback_resolve_sizes",
                                    want_exempt ? "32x512,608x288,288x160" : "");
+          rex::cvar::SetFlagByName("fh1_readback_enclosing_sizes",
+                                   want_exempt ? "2048x2048,1024x1024" : "");
           REXLOG_INFO(
               "FM4 M6 dynamic readback gating -> {} (screen='{}', showroom={}, cockpit={}, "
               "post_load_frames={})",
@@ -1074,13 +1140,22 @@ class BridgeImpl {
       uint32_t eff_cmp = cfg_cmp;
       if (eff_cmp == 0u && (cap_st != 0u || parity_force)) eff_cmp = 3u;
       const uint32_t bypass_stage = REXCVAR_GET(crimson_native_renderer_bypass_stage);
+      const bool renderer_is_native = (REXCVAR_GET(crimson_native_renderer) == "native");
+      const bool want_ui4_elide =
+          renderer_is_native && (bypass_stage >= 5u) && (eff_cmp == 0u) && (cap_st == 0u) &&
+          !parity_force &&
+          (!renderer_ready_.load(std::memory_order_acquire) || api_.submit_ui4_stream != nullptr);
+      ui4_bridge::Ui4PassiveBridge::Instance().SetNativeExecutorReady(want_ui4_elide);
+      const bool stage5_zx = ShouldEnableStage5ZeroXenos(
+          renderer_is_native, bypass_stage,
+          ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled(), eff_cmp,
+          cap_st != 0u, parity_force);
       const bool native_ready =
-          (REXCVAR_GET(crimson_native_renderer) == "native") &&
-          renderer_ready_.load(std::memory_order_acquire) &&
+          renderer_is_native && renderer_ready_.load(std::memory_order_acquire) &&
           !world_switch_in_flight_.load(std::memory_order_acquire) && snap.valid_3d;
       const bool can_bypass =
-          native_ready && ((eff_cmp == 4u || eff_cmp == 5u) ||
-                           (eff_cmp == 0u && bypass_stage >= 1u));
+          stage5_zx || (native_ready && ((eff_cmp == 4u || eff_cmp == 5u) ||
+                                         (eff_cmp == 0u && bypass_stage >= 1u)));
       const bool stage4_eligible =
           can_bypass && (eff_cmp == 0u) && (bypass_stage >= 4u) && snap.pure_driving_stage4;
       if (stage4_eligible) {
@@ -1088,7 +1163,8 @@ class BridgeImpl {
       } else {
         stage4_stable_frames_ = 0u;
       }
-      const bool want_full_bypass = stage4_eligible && (stage4_stable_frames_ >= 15u);
+      const bool want_full_bypass =
+          stage5_zx || (stage4_eligible && (stage4_stable_frames_ >= 15u));
       const bool was_full_bypass = full_bypass_active_.load(std::memory_order_acquire);
       if (was_full_bypass && !want_full_bypass) {
         stage4_exit_hold_seq_.store(seq, std::memory_order_release);
@@ -1329,6 +1405,105 @@ class BridgeImpl {
   bool IsFullBypassActive() const { return full_bypass_active_.load(std::memory_order_acquire); }
   bool HasReadbackExemptions() const {
     return readback_exempt_active_.load(std::memory_order_acquire);
+  }
+  bool IsStage5ZeroXenosActive() const {
+    const uint32_t cfg_cmp = REXCVAR_GET(crimson_native_renderer_compare);
+    const uint32_t cap_st = dual_cap_state_.load(std::memory_order_acquire);
+    const bool renderer_native = (REXCVAR_GET(crimson_native_renderer) == "native");
+    const uint32_t bypass_stage = REXCVAR_GET(crimson_native_renderer_bypass_stage);
+    const bool ui4_elide = ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled();
+    return ShouldEnableStage5ZeroXenos(renderer_native, bypass_stage, ui4_elide, cfg_cmp,
+                                       cap_st != 0u, IsParityBundleConfigured());
+  }
+
+  void PublishUi4Stream(const ShiftUi4FixedFuncCommandStream& stream) {
+    ui4_stream_latch_.Publish(stream);
+  }
+
+  bool RenderCarThumbnailRgba(int32_t car_id, const char* media_name, uint32_t track_id,
+                              uint32_t width, uint32_t height, uint64_t stable_id,
+                              std::vector<uint8_t>& out_rgba, std::string* err_out) {
+    if (!renderer_ready_.load(std::memory_order_acquire) || !api_.car_thumbnail_rgba) {
+      if (err_out) *err_out = "shift_render_car_thumbnail_rgba unavailable";
+      return false;
+    }
+    ShiftCarThumbnailDesc desc{};
+    desc.struct_size = sizeof(ShiftCarThumbnailDesc);
+    desc.track_id = track_id;
+    desc.width = width;
+    desc.height = height;
+    desc.car_id = car_id;
+    desc.stable_id = stable_id;
+    if (media_name && media_name[0] != '\0') {
+      std::snprintf(desc.media_name, sizeof(desc.media_name), "%s", media_name);
+    }
+    out_rgba.resize(size_t(width) * size_t(height) * 4u, 0u);
+    std::lock_guard cl(ctx_mutex_);
+    if (!ctx_) return false;
+    char err_buf[256]{};
+    const int32_t rc = api_.car_thumbnail_rgba(ctx_, &desc, out_rgba.data(), out_rgba.size(),
+                                               err_buf, sizeof(err_buf));
+    if (rc != 0) {
+      if (err_out) *err_out = err_buf;
+      return false;
+    }
+    return true;
+  }
+
+  bool ComposeCarLiveryNative(uint64_t stable_id, uint32_t base_rgb, uint32_t width,
+                              uint32_t height, const void* layers_ptr, uint32_t layer_count,
+                              std::string* err_out) {
+    (void)base_rgb;
+    (void)height;
+    if (!renderer_ready_.load(std::memory_order_acquire) || !api_.compose_car_livery) {
+      if (err_out) *err_out = "shift_render_compose_car_livery unavailable";
+      return false;
+    }
+    std::lock_guard cl(ctx_mutex_);
+    if (!ctx_) return false;
+    char err_buf[256]{};
+    const auto* layers = static_cast<const ShiftVinylLayerDesc*>(layers_ptr);
+    const int32_t rc = api_.compose_car_livery(ctx_, stable_id, nullptr, layers, layer_count,
+                                               width, err_buf, sizeof(err_buf));
+    if (rc != 0) {
+      if (err_out) *err_out = err_buf;
+      return false;
+    }
+    return true;
+  }
+
+  void ObserveMovieOpened(std::string_view guest_path, bool skip_requested) {
+    if (skip_requested || guest_path.empty()) return;
+    if (!renderer_ready_.load(std::memory_order_acquire) || !api_.fmv_open_vfs) return;
+    if (REXCVAR_GET(crimson_native_renderer_compare) != 0u) return;
+    std::string vpath(guest_path);
+    std::lock_guard cl(ctx_mutex_);
+    if (!ctx_) return;
+    char err[256]{};
+    if (api_.fmv_open_vfs(ctx_, vpath.c_str(), "en", 1280u, 720u, 0u, err, sizeof(err)) == 0) {
+      fmv_active_.store(true, std::memory_order_release);
+      fmv_finished_.store(false, std::memory_order_release);
+      REXLOG_INFO("ForzaTech FM4 native FMV opened: {}", vpath);
+    }
+  }
+
+  void CloseNativeFmv() {
+    if (!fmv_active_.exchange(false, std::memory_order_acq_rel)) return;
+    std::lock_guard cl(ctx_mutex_);
+    if (ctx_ && api_.fmv_close) api_.fmv_close(ctx_);
+  }
+
+  bool IsNativeFmvActive() const { return fmv_active_.load(std::memory_order_acquire); }
+  bool ConsumeNativeFmvFinished() { return fmv_finished_.exchange(false, std::memory_order_acq_rel); }
+
+  bool ReadNativeFmvAudioStereo(float* out_lr, uint32_t frames) {
+    if (!fmv_active_.load(std::memory_order_acquire) || !api_.fmv_read_audio_stereo || !out_lr ||
+        frames == 0u) {
+      return false;
+    }
+    std::lock_guard cl(ctx_mutex_);
+    if (!ctx_) return false;
+    return api_.fmv_read_audio_stereo(ctx_, out_lr, static_cast<int32_t>(frames)) > 0;
   }
 
   bool BeginDualCapture(std::string* reason_out) {
@@ -1684,6 +1859,12 @@ class BridgeImpl {
         ctx_ = created;
         loaded_world_spec_ = init_ribbon.empty() ? init_track : (init_track + "/" + init_ribbon);
       }
+      const bool ui4_ready =
+          (api_.submit_ui4_stream != nullptr) &&
+          (REXCVAR_GET(crimson_native_renderer) == "native") &&
+          (REXCVAR_GET(crimson_native_renderer_bypass_stage) >= 5u) &&
+          (REXCVAR_GET(crimson_native_renderer_compare) == 0u) && !IsParityBundleConfigured();
+      ui4_bridge::Ui4PassiveBridge::Instance().SetNativeExecutorReady(ui4_ready);
       renderer_ready_.store(true, std::memory_order_release);
       REXLOG_INFO(
           "ForzaTech FM4 native renderer ready (ABI v{}, features=0x{:X}, world={}, disc2={}, "
@@ -1835,7 +2016,20 @@ class BridgeImpl {
     const uint32_t cfg_cmp = REXCVAR_GET(crimson_native_renderer_compare);
     if (!renderer_native && cfg_cmp == 0u && cap_st == 0u && !parity_force) return false;
     if (!init_started_.load(std::memory_order_acquire)) StartInitAsync();
-    if (!renderer_ready_.load(std::memory_order_acquire)) return false;
+    if (!renderer_ready_.load(std::memory_order_acquire)) {
+      const bool wait_stage5 =
+          renderer_native && (REXCVAR_GET(crimson_native_renderer_bypass_stage) >= 5u) &&
+          (cfg_cmp == 0u) && (cap_st == 0u) && !parity_force;
+      if (wait_stage5 && !shutting_down_.load(std::memory_order_acquire)) {
+        const uint64_t t_wait0 = SteadyNowNs();
+        while (!renderer_ready_.load(std::memory_order_acquire) &&
+               !shutting_down_.load(std::memory_order_acquire) &&
+               (SteadyNowNs() - t_wait0) < 15'000'000'000ull) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+      }
+      if (!renderer_ready_.load(std::memory_order_acquire)) return false;
+    }
 
     uint32_t compare_mode = cfg_cmp;
     if (cap_st == 1u) {
@@ -1874,19 +2068,34 @@ class BridgeImpl {
         }
       }
     }
-    if (!found || !snap.valid_3d) return false;
-    if (world_switch_in_flight_.load(std::memory_order_acquire)) return false;
-
-    // Trigger non-blocking async world switch so guest never stalls or drops inputs!
-    if (!snap.world_spec.empty() && api_.set_world) {
-      std::string cur_loaded;
-      {
-        std::lock_guard cl(ctx_mutex_);
-        cur_loaded = loaded_world_spec_;
-      }
-      if (snap.world_spec != cur_loaded) {
-        RequestAsyncWorldSwitch(snap.world_spec, snap.eye_d[0], snap.eye_d[2], snap.tod_index);
-        return false;
+    const bool ui4_owns_hud =
+        (api_.submit_ui4_stream != nullptr) &&
+        ui4_bridge::Ui4PassiveBridge::Instance().IsNativeElideEnabled();
+    const bool ui4_lockstep = (compare_mode != 0u || cap_st != 0u);
+    const bool has_ui4_frame =
+        (api_.submit_ui4_stream != nullptr) &&
+        ui4_stream_latch_.HasFrame(req.frame_sequence, ui4_lockstep);
+    const bool fmv_now = (compare_mode == 0u) && fmv_active_.load(std::memory_order_acquire) &&
+                         (api_.fmv_record_frame != nullptr);
+    const bool world_switching = world_switch_in_flight_.load(std::memory_order_acquire);
+    bool allow_2d_ui4_only = false;
+    if (!fmv_now) {
+      if (!found || !snap.valid_3d || world_switching) {
+        allow_2d_ui4_only = ShouldAllow2dUi4Only(false, ui4_owns_hud, compare_mode,
+                                                 api_.submit_ui4_stream != nullptr, has_ui4_frame);
+        if (!allow_2d_ui4_only) return false;
+      } else if (!snap.world_spec.empty() && api_.set_world) {
+        std::string cur_loaded;
+        {
+          std::lock_guard cl(ctx_mutex_);
+          cur_loaded = loaded_world_spec_;
+        }
+        if (snap.world_spec != cur_loaded) {
+          RequestAsyncWorldSwitch(snap.world_spec, snap.eye_d[0], snap.eye_d[2], snap.tod_index);
+          allow_2d_ui4_only = ShouldAllow2dUi4Only(
+              false, ui4_owns_hud, compare_mode, api_.submit_ui4_stream != nullptr, has_ui4_frame);
+          if (!allow_2d_ui4_only) return false;
+        }
       }
     }
 
@@ -1915,12 +2124,14 @@ class BridgeImpl {
     const bool holding_stage4_exit =
         (exit_hold_seq > 0u && req.frame_sequence <= exit_hold_seq + 1u);
     const bool draw_native_hud =
-        ShouldDrawNativeHud(compare_mode, cap_st != 0u, bypass_stage, full_bypass,
-                            holding_stage4_exit, snap.pure_driving_stage4, req.has_hud,
-                            snap.hud.enabled != 0u);
+        (allow_2d_ui4_only || fmv_now)
+            ? false
+            : ShouldDrawNativeHud(compare_mode, cap_st != 0u, bypass_stage, full_bypass,
+                                  holding_stage4_exit, snap.pure_driving_stage4, req.has_hud,
+                                  snap.hud.enabled != 0u);
     const bool separate_hud_overlay =
-        (compare_mode == 0u) && draw_native_hud && (api_.record_hud_overlay != nullptr) &&
-        pre_scaled && EnsureHudTargets(display_w, display_h);
+        (compare_mode == 0u) && draw_native_hud && !ui4_owns_hud &&
+        (api_.record_hud_overlay != nullptr) && pre_scaled && EnsureHudTargets(display_w, display_h);
 
     const size_t slot = size_t(target_cursor_++ % kTargetCount);
     RecordPayload& payload = payloads_[slot];
@@ -1928,9 +2139,15 @@ class BridgeImpl {
     payload.self = this;
     payload.target = targets_[slot];
     if (separate_hud_overlay) payload.hud_target = hud_targets_[slot];
-    payload.snap = snap;
+    payload.snap = allow_2d_ui4_only ? SceneSnapshot{} : snap;
+    if (allow_2d_ui4_only) payload.snap.seq = req.frame_sequence;
     payload.draw_native_hud = draw_native_hud;
     payload.separate_hud_overlay = separate_hud_overlay;
+    payload.allow_2d_ui4_only = allow_2d_ui4_only;
+    payload.ui4_owns_hud = ui4_owns_hud;
+    payload.ui4_lockstep_exact = ui4_lockstep;
+    payload.is_fmv = fmv_now;
+    payload.ui4_frame_seq = req.frame_sequence;
     payload.compare_mode = compare_mode;
     payload.jitter_x = req.jitter_x;
     payload.jitter_y = req.jitter_y;
@@ -1969,7 +2186,7 @@ class BridgeImpl {
     out.compare_split = float(REXCVAR_GET(crimson_native_renderer_compare_split));
     out.skip_hud_composite = ComputeSkipHudComposite(
         compare_mode, debug_overlay_visible_.load(std::memory_order_relaxed), draw_native_hud,
-        separate_hud_overlay);
+        separate_hud_overlay, ui4_owns_hud || allow_2d_ui4_only || fmv_now);
     out.native_hud_view =
         separate_hud_overlay ? reinterpret_cast<uint64_t>(hud_targets_[slot].view) : 0u;
 
@@ -1986,11 +2203,36 @@ class BridgeImpl {
   }
 
   void ExecuteRecord(void* vk_cmd, const RecordPayload& p) {
-    if (world_switch_in_flight_.load(std::memory_order_acquire)) return;
     const uint64_t t_mtx0 = SteadyNowNs();
     std::lock_guard cl(ctx_mutex_);
     const float mutex_wait_ms = float(double(SteadyNowNs() - t_mtx0) * 1e-6);
     if (!ctx_ || !api_.record_frame) return;
+
+    if (p.is_fmv && api_.fmv_record_frame) {
+      uint8_t fin = 0u;
+      if (api_.fmv_update) {
+        (void)api_.fmv_update(ctx_, double(std::max(p.snap.dt_sec, 1.0f / 60.0f)), 0u, &fin);
+        if (fin != 0u) {
+          fmv_finished_.store(true, std::memory_order_release);
+          fmv_active_.store(false, std::memory_order_release);
+        }
+      }
+      ShiftRenderTargetDesc ftd{};
+      ftd.cmd = vk_cmd;
+      ftd.color_image = reinterpret_cast<ShiftVkObject>(p.target.image);
+      ftd.color_view = reinterpret_cast<ShiftVkObject>(p.target.view);
+      ftd.color_format = uint32_t(VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+      ftd.color_final_layout = uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      ftd.width = p.target.width;
+      ftd.height = p.target.height;
+      char ferr[256]{};
+      if (api_.fmv_record_frame(ctx_, &ftd, ferr, sizeof(ferr)) != 0) {
+        REXLOG_WARN("ForzaTech FM4 shift_fmv_record_frame failed: {}", ferr);
+      }
+      return;
+    }
+
+    if (world_switch_in_flight_.load(std::memory_order_acquire) && !p.allow_2d_ui4_only) return;
 
     if (p.exposure_reset && api_.reset_auto_exposure) {
       api_.reset_auto_exposure(ctx_);
@@ -2175,10 +2417,31 @@ class BridgeImpl {
     ShiftDrivingHudState hud_copy = p.snap.hud;
     hud_copy.blip_count = static_cast<uint32_t>(p.snap.hud_blips.size());
     hud_copy.blips = p.snap.hud_blips.empty() ? nullptr : p.snap.hud_blips.data();
+    fd.hud_only_diff_mode = ResolveHudOnlyDiffMode(p.compare_mode, p.separate_hud_overlay,
+                                                   p.allow_2d_ui4_only, p.ui4_owns_hud);
     if (p.draw_native_hud && hud_copy.enabled != 0u) {
       fd.hud = &hud_copy;
       fd.circuit_hud_ext = &p.snap.circuit_hud_ext;
-      fd.hud_only_diff_mode = ResolveHudOnlyDiffMode(p.compare_mode, p.separate_hud_overlay);
+    }
+
+    // Wave P4: Submit guest-authoritative Anark UI4 command stream (main UI4 + DigitalGauge RTT)
+    // latched to the exact VdSwap source-frame ordinal before shift_render_record_frame.
+    if (api_.submit_ui4_stream) {
+      ShiftUi4FixedFuncCommandStream ui4_copy{};
+      std::vector<uint8_t> ui4_bytes_copy;
+      const uint64_t max_empty_carry =
+          (p.allow_2d_ui4_only && !p.ui4_lockstep_exact)
+              ? Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream>::kMaxLoadingEmptyCarryFrames
+              : Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream>::kMaxFreeRunEmptyCarryFrames;
+      if (ui4_stream_latch_.SelectForFrame(p.ui4_frame_seq, p.ui4_lockstep_exact, ui4_copy,
+                                           ui4_bytes_copy, max_empty_carry)) {
+        char ui4_err[256]{};
+        const int32_t u_rc = api_.submit_ui4_stream(ctx_, &ui4_copy, ui4_err, sizeof(ui4_err));
+        if (u_rc != 0) {
+          REXLOG_WARN("ForzaTech FM4 shift_render_submit_ui4_stream failed (rc={}): {}", u_rc,
+                      ui4_err);
+        }
+      }
     }
 
     ShiftRenderTargetDesc td{};
@@ -2494,6 +2757,9 @@ class BridgeImpl {
   std::unordered_map<uint64_t, ShiftCarDamageDesc> damage_cache_;
   std::vector<uint8_t> tex_scratch_;
   uint32_t gauge_frame_counter_ = 0u;
+  Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream> ui4_stream_latch_{};
+  std::atomic<bool> fmv_active_{false};
+  std::atomic<bool> fmv_finished_{false};
 
   std::mutex parity_snap_mutex_;
   SceneSnapshot last_parity_snap_{};
@@ -2698,6 +2964,7 @@ void ApplyFm4BypassRenderSettings() {
 void ObserveVdSwap(uint64_t source_frame_seq) {
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
   g_vdswap_seq.store(source_frame_seq, std::memory_order_release);
+  crimson::guest_native::ui4_passive::FlushUi4FrameForVdSwap(source_frame_seq);
   ApplyFm4BypassRenderSettings();
   g_bridge.PublishCurrentSceneSnapshot(source_frame_seq);
 #else
@@ -2756,6 +3023,7 @@ void RequestParityBundle(std::string_view name) {
 
 bool ShouldBypassGuest3dDisplayLists() {
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  if (g_bridge.IsStage5ZeroXenosActive()) return true;
   return fm4_promotion::ShouldFastSkipStage4Pm4Ib(
       g_bridge.IsNativeActive(), g_bridge.IsBypassActive(),
       REXCVAR_GET(crimson_native_renderer_bypass_stage), 2u,
@@ -2766,6 +3034,7 @@ bool ShouldBypassGuest3dDisplayLists() {
 }
 bool ShouldBypassGuestDirect3dDraws() {
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  if (g_bridge.IsStage5ZeroXenosActive()) return true;
   return fm4_promotion::ShouldFastSkipStage4Pm4Ib(
       g_bridge.IsNativeActive(), g_bridge.IsBypassActive(),
       REXCVAR_GET(crimson_native_renderer_bypass_stage), 3u,
@@ -2776,6 +3045,7 @@ bool ShouldBypassGuestDirect3dDraws() {
 }
 bool ShouldSkipDirect3dDraw(uint32_t device, const uint8_t* base) {
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  if (g_bridge.IsStage5ZeroXenosActive()) return true;
   if (!ShouldBypassGuestDirect3dDraws() || !device || !base) return false;
   // Verified FM4 TU4 D3DDevice offsets (recomp.1/10/11/12/28):
   // +11068 record_flags (bit 7 = recording parent cmdbuf, bit 0 = occlusion query)
@@ -2844,12 +3114,97 @@ void SetPauseMenuOpen(bool open) {
 }
 
 void ObserveMovieOpened(std::string_view guest_path, bool skip_requested) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.ObserveMovieOpened(guest_path, skip_requested);
+#else
   (void)guest_path;
   (void)skip_requested;
+#endif
 }
-bool IsNativeFmvActive() { return false; }
-bool ConsumeNativeFmvFinished() { return false; }
-void CloseNativeFmv() {}
+bool IsNativeFmvActive() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.IsNativeFmvActive();
+#else
+  return false;
+#endif
+}
+bool ConsumeNativeFmvFinished() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.ConsumeNativeFmvFinished();
+#else
+  return false;
+#endif
+}
+void CloseNativeFmv() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.CloseNativeFmv();
+#endif
+}
+bool ReadNativeFmvAudioStereo(float* out_interleaved_stereo, uint32_t frame_count,
+                              uint32_t sample_rate_hz) {
+  (void)sample_rate_hz;
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.ReadNativeFmvAudioStereo(out_interleaved_stereo, frame_count);
+#else
+  (void)out_interleaved_stereo;
+  (void)frame_count;
+  return false;
+#endif
+}
+
+void PublishUi4CommandStreamRaw(const void* stream_ptr) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  if (stream_ptr) {
+    g_bridge.PublishUi4Stream(*static_cast<const ShiftUi4FixedFuncCommandStream*>(stream_ptr));
+  }
+#else
+  (void)stream_ptr;
+#endif
+}
+
+bool RenderCarThumbnailRgba(int32_t car_id, const char* media_name, uint32_t track_id,
+                            uint32_t width, uint32_t height, uint64_t stable_id,
+                            std::vector<uint8_t>& out_rgba, std::string* err_out) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.RenderCarThumbnailRgba(car_id, media_name, track_id, width, height, stable_id,
+                                         out_rgba, err_out);
+#else
+  (void)car_id;
+  (void)media_name;
+  (void)track_id;
+  (void)width;
+  (void)height;
+  (void)stable_id;
+  (void)out_rgba;
+  (void)err_out;
+  return false;
+#endif
+}
+
+bool ComposeCarLiveryNative(uint64_t stable_id, uint32_t base_rgb, uint32_t width, uint32_t height,
+                            const void* layers_ptr, uint32_t layer_count, std::string* err_out) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.ComposeCarLiveryNative(stable_id, base_rgb, width, height, layers_ptr,
+                                         layer_count, err_out);
+#else
+  (void)stable_id;
+  (void)base_rgb;
+  (void)width;
+  (void)height;
+  (void)layers_ptr;
+  (void)layer_count;
+  (void)err_out;
+  return false;
+#endif
+}
+
+bool IsStage5ZeroXenosActive() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.IsStage5ZeroXenosActive();
+#else
+  return false;
+#endif
+}
 
 bool IsDllLoaded() {
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER

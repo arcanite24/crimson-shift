@@ -49,6 +49,19 @@ void ObserveMovieOpened(std::string_view guest_path, bool skip_requested);
 bool IsNativeFmvActive();
 bool ConsumeNativeFmvFinished();
 void CloseNativeFmv();
+bool ReadNativeFmvAudioStereo(float* out_interleaved_stereo, uint32_t frame_count,
+                              uint32_t sample_rate_hz);
+
+// Wave P4: ABI v30 UI4 command-stream latch, native livery composer & thumbnail renderer.
+struct ShiftUi4FixedFuncCommandStream_Fwd;
+void PublishUi4CommandStreamRaw(const void* stream_ptr);
+bool RenderCarThumbnailRgba(int32_t car_id, const char* media_name, uint32_t track_id,
+                            uint32_t width, uint32_t height, uint64_t stable_id,
+                            std::vector<uint8_t>& out_rgba, std::string* err_out = nullptr);
+bool ComposeCarLiveryNative(uint64_t stable_id, uint32_t base_rgb, uint32_t width, uint32_t height,
+                            const void* layers_ptr, uint32_t layer_count,
+                            std::string* err_out = nullptr);
+bool IsStage5ZeroXenosActive();
 
 bool IsDllLoaded();
 bool IsNativeActive();

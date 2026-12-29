@@ -344,6 +344,21 @@ void TestSmashablesTopGearBowlingAndZeroHideSpheres() {
             Near(snap.bodies[2].pos[0], 18.0f) && Near(snap.bodies[2].pos[1], -0.75f),
         "live Havok body world positions extracted including standing Top Gear Bowling pin at y=-0.75");
 
+  // Regression test (#490): when world_man (+124) and game_man (+128) share the exact same
+  // CGameCollObj pointers (Top Gear live behavior: world_cnt=1213, game_cnt=1213), world_man's
+  // pass MUST still emit standing CGameCollObj (vt=0x8201809C, disturbed=0, y=-0.75) rather than
+  // deduplicating them away before game_man runs!
+  mem.WriteU32(kWorldMan + kWorldCollManVecEnd, kWorldVec + 4u * 4u);
+  mem.WriteU32(kWorldVec + 12u, kPin1);  // shared CGameCollObj pointer in BOTH managers
+  Fm4CollObjSnapshot shared_snap{};
+  Check(ExtractFm4WorldCollObjs(
+            kSession, [&](uint32_t a, uint32_t& v) { return mem.ReadU32(a, v); },
+            [&](uint32_t a, uint8_t& v) { return mem.ReadU8(a, v); },
+            [&](uint32_t a, float& v) { return mem.ReadF32(a, v); }, false, shared_snap),
+        "shared world_man/game_man CGameCollObj pointer must extract cleanly");
+  Check(shared_snap.total_coll_objs == 5u && shared_snap.bodies.size() == 3u,
+        "shared CGameCollObj pointer must be emitted exactly once even when seen first in world_man");
+
   // Nearest-first distance sorting test + negative control over > 384 active CGameCollObj pins:
   MockGuestMem mem2;
   constexpr uint32_t kSess2 = 0x52000000u;

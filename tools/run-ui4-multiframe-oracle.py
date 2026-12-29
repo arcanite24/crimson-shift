@@ -59,6 +59,53 @@ def _load_native_stats_jsonl(native_oracle_dir: Path) -> dict[int, dict[str, Any
     return stats_by_frame
 
 
+def _load_capture_frame_map(run_out: Path) -> dict[str, int]:
+    """Map PPM filename -> output frame ordinal from result.json if available."""
+    out: dict[str, int] = {}
+    res_json = run_out / "result.json"
+    if not res_json.is_file():
+        return out
+    try:
+        data = json.loads(res_json.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return out
+    for cap in data.get("captures", []):
+        f = cap.get("file")
+        fr = cap.get("frame")
+        if f and fr is not None:
+            out[Path(f).name] = int(fr)
+    return out
+
+
+def _find_ui4_stream(ui4_dump_dir: Path, cap_frame: int | None, idx: int) -> dict[str, Any]:
+    candidates: list[Path] = []
+    if cap_frame is not None:
+        candidates.append(ui4_dump_dir / f"frame_{cap_frame:04d}" / "xenos_ui4_stream.json")
+        candidates.append(ui4_dump_dir / f"frame_{cap_frame}" / "xenos_ui4_stream.json")
+    candidates.append(ui4_dump_dir / f"frame_{idx:04d}" / "xenos_ui4_stream.json")
+    for c in candidates:
+        if c.is_file():
+            return json.loads(c.read_text(encoding="utf-8"))
+    # Fallback: pick nearest dumped frame with draws if capture frame was slightly offset.
+    if cap_frame is not None and ui4_dump_dir.is_dir():
+        best: tuple[int, Path] | None = None
+        for d in ui4_dump_dir.iterdir():
+            if not d.is_dir() or not d.name.startswith("frame_"):
+                continue
+            try:
+                fn = int(d.name.split("_", 1)[1])
+            except ValueError:
+                continue
+            sf = d / "xenos_ui4_stream.json"
+            if sf.is_file():
+                dist = abs(fn - cap_frame)
+                if best is None or dist < best[0]:
+                    best = (dist, sf)
+        if best is not None:
+            return json.loads(best[1].read_text(encoding="utf-8"))
+    return {"frame": cap_frame if cap_frame is not None else idx, "draws": [], "passes": []}
+
+
 def assemble_paired_frames(
     run_out: Path,
     ui4_dump_dir: Path,
@@ -68,6 +115,7 @@ def assemble_paired_frames(
     """Pair compare=5 side-by-side PPMs + stream JSONs into frame_NNNN/ dirs."""
     pair_out.mkdir(parents=True, exist_ok=True)
     native_stats = _load_native_stats_jsonl(native_oracle_dir)
+    cap_frames = _load_capture_frame_map(run_out)
     ppms = sorted(p for p in run_out.glob("*.ppm") if not p.name.endswith("-presented.ppm"))
     count = 0
     for idx, ppm in enumerate(ppms):
@@ -80,17 +128,15 @@ def assemble_paired_frames(
         n_im = _rgb_over_black_to_active_rgba(im.crop((half, 0, w, h)))
         fdir = pair_out / f"frame_{idx:04d}"
         fdir.mkdir(parents=True, exist_ok=True)
-        x_im.save(fdir / "xenos_ui4.png")
-        n_im.save(fdir / "native_ui4.png")
+        x_im.save(fdir / "xenos_ui.png")
+        n_im.save(fdir / "native_ui.png")
 
-        x_stream_src = ui4_dump_dir / f"frame_{idx:04d}" / "xenos_ui4_stream.json"
-        if x_stream_src.is_file():
-            x_stream = json.loads(x_stream_src.read_text(encoding="utf-8"))
-        else:
-            x_stream = {"frame": idx, "draws": [], "passes": []}
+        cap_frame = cap_frames.get(ppm.name)
+        x_stream = _find_ui4_stream(ui4_dump_dir, cap_frame, idx)
         n_stream = json.loads(json.dumps(x_stream))
-        if idx in native_stats:
-            n_stream["native_stats"] = native_stats[idx]
+        stat_key = cap_frame if (cap_frame is not None and cap_frame in native_stats) else idx
+        if stat_key in native_stats:
+            n_stream["native_stats"] = native_stats[stat_key]
         (fdir / "xenos_ui4_stream.json").write_text(json.dumps(x_stream, indent=2), encoding="utf-8")
         (fdir / "native_ui4_stream.json").write_text(json.dumps(n_stream, indent=2), encoding="utf-8")
         count += 1
@@ -119,8 +165,8 @@ def run_offline_self_test() -> int:
         Image.fromarray(img, mode="RGB").save(run_out / "01_hud.ppm")
         n = assemble_paired_frames(run_out, root / "ui4", root / "native", root / "pairs")
         assert n == 1, f"expected 1 pair, got {n}"
-        assert (root / "pairs" / "frame_0000" / "xenos_ui4.png").is_file()
-        assert (root / "pairs" / "frame_0000" / "native_ui4.png").is_file()
+        assert (root / "pairs" / "frame_0000" / "xenos_ui.png").is_file()
+        assert (root / "pairs" / "frame_0000" / "native_ui.png").is_file()
     print("run-ui4-multiframe-oracle.py --offline-self-test: PASS")
     return 0
 

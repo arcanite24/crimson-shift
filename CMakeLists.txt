@@ -94,11 +94,18 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
         src/guest_native/audio_update.cpp
         src/guest_native/voice_chat.cpp
         src/guest_native/ui_update.cpp
+        src/guest_native/ui4_passive_ppc_hooks.cpp
         src/guest_native/scene_cull.cpp
         src/native_renderer/guest_output_renderer.cpp
         src/native_renderer/shader_capture.cpp
         src/native_renderer/forzatech_bridge/forzatech_bridge.cpp
         src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
+        src/native_renderer/ui4_bridge/ui4_command_recorder.cpp
+        src/native_renderer/ui4_bridge/ui4_livery_baker.cpp
+        src/native_renderer/ui4_bridge/ui4_passive_hooks.cpp
+        src/native_renderer/ui4_bridge/ui4_profile_thumbnail.cpp
+        src/native_renderer/ui4_bridge/ui4_texture_registry.cpp
+        src/native_renderer/ui4_bridge/ui4_thumbnail_writeback.cpp
         src/native_audio/forzatech_audio_bridge.cpp
         src/platform/hardware_profile.cpp
         src/telemetry/forza_dash.cpp

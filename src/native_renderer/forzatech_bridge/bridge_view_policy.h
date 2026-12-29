@@ -21,14 +21,39 @@ inline bool ShouldAllowNativeValid3d(bool has_player, bool load_game_ready, bool
   return narrow_view && world_pass_recent && !host_ui_open;
 }
 
-// Pure dynamic Stage 4 readback exemption policy: keeps Xenos GPU->CPU readbacks
-// active during menus, Homespace/Autovista, livery/thumbnail generation, cockpit
-// digital gauges, and the post-load warm-up window, then clears them in steady
-// driving so ShiftGlue stage4_full_skip reaches 0 Xenos draws/fences.
+// Pure 2D-only UI4 swap routing policy: routes to hud_only_diff_mode=1 (black
+// 2D background behind UI4) ONLY when valid_3d is false under UI4 ownership
+// or compare=4/5 with a recorded UI4 stream.
+inline bool ShouldAllow2dUi4Only(bool valid_3d, bool ui4_owns_hud, uint32_t compare_mode,
+                                 bool has_submit_ui4_stream, bool has_ui4_frame) {
+  if (valid_3d) return false;
+  return (ui4_owns_hud && compare_mode == 0u) ||
+         (has_submit_ui4_stream &&
+          (compare_mode == 4u || compare_mode == 5u || ui4_owns_hud) && has_ui4_frame);
+}
+
+// Pure Stage 5 Zero-Xenos full-lifecycle bypass policy: keeps full Xenos bypass
+// (0 draws, 0 resolves, 0 GPU->CPU readbacks) active across 100% of frames
+// (boot, menus, homespace, garage, race, pause, telemetry, post-race, autovista)
+// when bypass_stage >= 5 and native UI4 executor is active, while strictly
+// disabling it for lockstep compare=1..5, F12 dual-capture, and parity bundles.
+inline bool ShouldEnableStage5ZeroXenos(bool renderer_is_native, uint32_t bypass_stage,
+                                        bool ui4_elide_enabled, uint32_t compare_mode,
+                                        bool dual_cap_active, bool parity_force) {
+  return renderer_is_native && (bypass_stage >= 5u) && ui4_elide_enabled && compare_mode == 0u &&
+         !dual_cap_active && !parity_force;
+}
+
+// Pure dynamic Stage 4/5 readback exemption policy: Stage 5 Zero-Xenos clears
+// all Xenos GPU->CPU readback exemptions (0 readbacks, 100% native UI4/Gauge/
+// Livery/Thumbnail/FMV); Stage 4 keeps them active during menus, Homespace,
+// cockpit digital gauges, and the post-load warm-up window.
 inline bool ShouldEnableReadbackExemptions(bool in_menu_or_livery, bool is_homespace_or_autovista,
                                            bool cockpit_camera_active,
                                            uint32_t frames_since_track_load,
-                                           uint32_t warmup_frames = 60u) {
+                                           uint32_t warmup_frames = 60u,
+                                           bool stage5_zero_xenos = false) {
+  if (stage5_zero_xenos) return false;
   if (in_menu_or_livery || is_homespace_or_autovista || cockpit_camera_active) return true;
   return frames_since_track_load < warmup_frames;
 }
@@ -46,24 +71,27 @@ inline bool ShouldDrawNativeHud(uint32_t compare_mode, bool dual_capture_active,
          pure_driving_stage4 && !req_has_hud;
 }
 
-// Pure Stage 4 HUD composite suppression policy: skips Xenos Stage 3 HUD
-// compositing whenever the host UI is open or Native Stage 4 owns the HUD in
-// normal gameplay (compare_mode == 0), while keeping Xenos HUD intact for
-// lockstep compare=1..5 and hybrid Stage 3 overlays (Pause/Rewind/Pre-Event).
+// Pure Stage 4/5 HUD composite suppression policy: skips Xenos Stage 3 HUD
+// compositing whenever the host UI is open or Native Stage 4/5 UI4 owns the HUD
+// in normal gameplay (compare_mode == 0), while keeping Xenos HUD intact for
+// lockstep compare=1..5 and hybrid Stage 3 overlays.
 inline bool ComputeSkipHudComposite(uint32_t compare_mode, bool host_ui_open, bool draw_native_hud,
-                                    bool separate_hud_overlay) {
+                                    bool separate_hud_overlay, bool ui4_owns_hud = false) {
   if (host_ui_open) return true;
   if (compare_mode != 0u) return false;
-  return draw_native_hud || separate_hud_overlay;
+  return draw_native_hud || separate_hud_overlay || ui4_owns_hud;
 }
 
 // Pure ShiftFrameDesc::hud_only_diff_mode policy:
-//   1 = compare=4 HUD-only transmittance diff pass
-//   2 = suppress HUD inside scene record_frame (separate_hud_overlay draws crisp post-upscale HUD)
-//   0 = normal Stage 4 HUD inside record_frame (including compare=5 lockstep SBS)
-inline uint8_t ResolveHudOnlyDiffMode(uint32_t compare_mode, bool separate_hud_overlay) {
-  if (compare_mode == 4u) return 1u;
-  if (separate_hud_overlay) return 2u;
+//   1 = compare=4/5 UI4-only over black (matches Xenos LEFT under native_3d_bypass_frame_)
+//       OR 2D-only UI4 pass when valid_3d is false (Boot/Menus/Loading)
+//   2 = suppress legacy synthesized Stage 4 HUD inside record_frame (separate_hud_overlay
+//       or guest-authoritative UI4 stream owns the HUD over live 3D)
+//   0 = normal Stage 4 HUD inside record_frame
+inline uint8_t ResolveHudOnlyDiffMode(uint32_t compare_mode, bool separate_hud_overlay,
+                                      bool allow_2d_ui4_only = false, bool ui4_owns_hud = false) {
+  if (allow_2d_ui4_only || compare_mode == 4u || compare_mode == 5u) return 1u;
+  if (separate_hud_overlay || ui4_owns_hud) return 2u;
   return 0u;
 }
 

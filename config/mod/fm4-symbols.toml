@@ -184,3 +184,26 @@ dyn_render_scenario_ctor = { address = "0x828F18F0", confidence = "confirmed", s
 dyn_render_control_table = { address = "0x82D59FE0", confidence = "confirmed", source = "default_tu4.bin (36-entry uint32_t offset table in sub_828EA810; bitset at +36/+40)" }
 dyn_render_env_map_vtbl = { address = "0x8214ECE4", confidence = "confirmed", source = "default_tu4.bin (RenderEnvMapFrequencyScaleControl vtable, float at +4)" }
 dyn_render_skip_shadow_vtbl = { address = "0x8214EDB4", confidence = "confirmed", source = "default_tu4.bin (SkipShadowMapUnlessCockpitControl vtable, bool at +4)" }
+
+# Wave P4: Anark UI4 Fixed-Function, DigitalGauge, Livery, Thumbnail, and WMV9 FMV (verified TU4)
+[symbols.ui4_stage5]
+ff_renderer_vtbl = { address = "0x82006834", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 51-slot single-bank vtable; +32 dev, +36 clear, +40 n_lights, +44 lights[8], +1008 world, +1072 view, +1136 proj)" }
+ff_bypass_srgb_global = { address = "0x82DFDBCC", confidence = "confirmed", source = "default_tu4.bin (sub_82346910 SetMaterial sRGB bypass flag u8)" }
+ff_begin_render = { address = "0x823857E8", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 vtable[5] BeginRender; sets +948=1, +1201=1)" }
+ff_end_render = { address = "0x822CEB28", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 vtable[6] EndRender; clears +1201=0)" }
+ff_clear_zbuffer = { address = "0x823A47D0", confidence = "confirmed", source = "generated TU4 PPC (CFixedFunctionRendererX360 vtable[1] ClearZBuffer; skips if +948!=0 then clears +948=0, clears depth to 0.0f Reverse-Z)" }
+ff_set_render_state = { address = "0x822F5948", confidence = "confirmed", source = "generated TU4 PPC (CFixedFunctionRendererX360 vtable[8] SetRenderState; forwards Xbox 360 D3DRS byte offsets to dev->vtable[24])" }
+ff_renderscene_ps_p0 = { address = "0x820EA3B4", confidence = "confirmed", source = "XenosRecomp microcode of embedded RenderScene p0 (untextured): oC0.rgb = sqrt(abs(r1.rgb)), oC0.w = r1.w * r1.w" }
+ff_renderscene_ps_p1 = { address = "0x820EA484", confidence = "confirmed", source = "XenosRecomp microcode of embedded RenderScene p1 (1-stage textured): oC0.rgb = sqrt(abs(r1.rgb)), oC0.w = r1.w * r1.w" }
+ff_draw_indexed_prim = { address = "0x8287D8B8", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 vtable[17] DrawIndexedPrimitive)" }
+ff_draw_prim = { address = "0x8287D900", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 vtable[18] DrawPrimitive)" }
+ff_draw_mesh = { address = "0x82356EC8", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 vtable[19] DrawMesh -> sub_82356F00)" }
+ff_set_material = { address = "0x82346910", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 vtable[29] SetMaterial)" }
+ff_set_texture = { address = "0x82342270", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 vtable[30] SetTexture; r5+28=CTextureResource*)" }
+ff_draw_text = { address = "0x822F9D48", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 vtable[38] DrawText)" }
+texture_resource_vtbl = { address = "0x8200384C", confidence = "confirmed", source = "default_tu4.bin (CTextureResource 208B; +36/+40 state, +104 mode, +112 path, +144/+148 w/h, +168 flags bit6=sRGB, +192 CTexture*)" }
+texture_resource_load = { address = "0x82869820", confidence = "confirmed", source = "default_tu4.bin (CTextureResource::Load vtable[11])" }
+digital_gauge_vtbl = { address = "0x82006664", confidence = "confirmed", source = "default_tu4.bin (CDigitalGauge vtable; slot[6]=0x8251BB50, DigitalGaugeTexture=0x824D1EB8)" }
+wmv_movie_vtbl = { address = "0x82159DBC", confidence = "confirmed", source = "default_tu4.bin (CWMVMovie vtable; [1]=0x8298F8E8 Open, [3]=0x82988B10 Stop, [7]=0x8298FB40 RenderFrame; +16 path, +60 frames, +68 YVU planes)" }
+livery_readback = { address = "0x82843648", confidence = "confirmed", source = "default_tu4.bin (CLiveryRenderManager readback calling LockRect 0x826E4C00)" }
+car_thumbnail_render = { address = "0x823D32C0", confidence = "confirmed", source = "default_tu4.bin (CCarThumbnailManager thumbnail render path)" }

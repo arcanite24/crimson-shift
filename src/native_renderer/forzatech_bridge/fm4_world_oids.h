@@ -543,7 +543,10 @@ inline bool ExtractFm4WorldCollObjs(uint32_t race_session_addr, ReadU32Fn&& read
 
       ++out.total_coll_objs;
 
-      const bool is_dynamic_game_obj = (is_game_coll_man && vtbl == kGameCollObjVtable);
+      // CGameCollObj (vt=0x8201809C, Top Gear Bowling pins/cones) may appear in both
+      // CWorldCollObjMan (+124) and CGameCollObjMan (+128); classify by vtable so
+      // world_man deduplication never hides standing dynamic CGameCollObj props.
+      const bool is_dynamic_game_obj = (vtbl == kGameCollObjVtable);
       uint8_t disturbed = 0u;
       if (!read_u8(obj_addr + kCollObjDisturbedOfs, disturbed)) continue;
       if (!is_dynamic_game_obj && disturbed == 0u) continue;

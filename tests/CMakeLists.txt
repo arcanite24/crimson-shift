@@ -81,6 +81,31 @@ if(CRIMSON_SHIFT_HAS_FORZATECH_RENDER)
         "${CRIMSON_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include"
     )
     add_test(NAME fm4_hud_m6_tests COMMAND fm4_hud_m6_tests)
+
+    add_executable(fm4_ui4_stream_tests
+        fm4_ui4_stream_tests.cpp
+        "${CMAKE_SOURCE_DIR}/src/native_renderer/ui4_bridge/ui4_command_recorder.cpp"
+        "${CMAKE_SOURCE_DIR}/src/native_renderer/ui4_bridge/ui4_texture_registry.cpp"
+        "${CMAKE_SOURCE_DIR}/src/native_renderer/ui4_bridge/ui4_passive_hooks.cpp"
+    )
+    target_compile_definitions(fm4_ui4_stream_tests PRIVATE
+        CRIMSON_SHIFT_HAS_FORZATECH_RENDER=1
+        CRIMSON_HOST_TEST_STANDALONE=1
+    )
+    target_include_directories(fm4_ui4_stream_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/src"
+        "${CRIMSON_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include"
+    )
+    add_test(NAME fm4_ui4_stream_tests COMMAND fm4_ui4_stream_tests)
+
+    add_executable(fm4_zero_xenos_tests
+        fm4_zero_xenos_tests.cpp
+    )
+    target_include_directories(fm4_zero_xenos_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/src"
+        "${CRIMSON_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include"
+    )
+    add_test(NAME fm4_zero_xenos_tests COMMAND fm4_zero_xenos_tests)
 endif()
 
 add_executable(frame_profiler_tests

@@ -233,7 +233,7 @@ int TestStage4PolicyAndNegativeControls() {
   CHECK(ComputeSkipHudComposite(0u, true, false, false));
   CHECK(ResolveHudOnlyDiffMode(4u, false) == 1u);
   CHECK(ResolveHudOnlyDiffMode(0u, true) == 2u);
-  CHECK(ResolveHudOnlyDiffMode(5u, false) == 0u);
+  CHECK(ResolveHudOnlyDiffMode(5u, false) == 1u);
 
   // Dynamic Readback Exemption checks.
   CHECK(ShouldEnableReadbackExemptions(true, false, false, 100u));
