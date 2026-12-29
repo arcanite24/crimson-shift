@@ -17,7 +17,8 @@
     ]
   },
   "jdk_major": 17,
-  "version": "0.1.0",
+  "version_name": "0.1.0",
+  "version_code": 100,
   "direct": {
     "license_url": "https://developer.android.com/studio/terms",
     "ndk": {
