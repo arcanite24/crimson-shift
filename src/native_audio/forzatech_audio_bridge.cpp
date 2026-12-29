@@ -694,8 +694,8 @@ void SetAudioSessionRecordingEnabled(bool enabled) {
   if (!g_audio.ready.load(std::memory_order_acquire)) return;
   std::lock_guard lock(g_audio.mutex);
   if (g_audio.ctx && g_audio.api.set_session_recording) {
-    // Keep ring alive for F12 audio capture even when session recording stops.
-    g_audio.api.set_session_recording(g_audio.ctx, enabled ? 1u : 1u);
+    // Toggle DLL missing-event ledger cleanly; local_pcm_ring in PullNativeStereo stays warm for F12.
+    g_audio.api.set_session_recording(g_audio.ctx, enabled ? 1u : 0u);
   }
 #else
   (void)enabled;

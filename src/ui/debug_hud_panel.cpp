@@ -434,7 +434,7 @@ class DebugHudState {
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("GPU/CPU###t_gc", nullptr, tab_flags(1))) {
-      ImGui::BeginChild("##gc_scroll", ImVec2(0.0f, std::min(tab_max_h, 360.0f)), false);
+      ImGui::BeginChild("##gc_scroll", ImVec2(0.0f, std::min(tab_max_h, 460.0f)), false);
       DrawGpuCpuTab(prof, inner_w - 8.0f);
       ImGui::EndChild();
       ImGui::EndTabItem();
