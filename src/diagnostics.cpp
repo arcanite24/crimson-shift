@@ -23,6 +23,7 @@
 namespace crimson::diagnostics {
 namespace {
 
+std::filesystem::path g_state_root;
 std::filesystem::path g_logs;
 std::filesystem::path g_event_path;
 std::string g_session_id;
@@ -85,6 +86,7 @@ void Initialize(const std::filesystem::path& user_root) {
                                                  getpid()
 #endif
                                              );
+  g_state_root = user_root;
   g_logs = user_root / "logs";
   std::error_code error;
   std::filesystem::create_directories(g_logs, error);
@@ -92,6 +94,10 @@ void Initialize(const std::filesystem::path& user_root) {
 }
 
 const std::string& SessionId() { return g_session_id; }
+
+std::filesystem::path StateRoot() {
+  return g_state_root.empty() ? std::filesystem::path(".") : g_state_root;
+}
 
 std::filesystem::path LogsDir() { return g_logs.empty() ? std::filesystem::path("logs") : g_logs; }
 

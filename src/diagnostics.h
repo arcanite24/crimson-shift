@@ -15,6 +15,7 @@ namespace crimson::diagnostics {
 
 void Initialize(const std::filesystem::path& user_root);
 const std::string& SessionId();
+std::filesystem::path StateRoot();
 std::filesystem::path LogsDir();
 
 using Field = std::pair<std::string_view, std::string>;

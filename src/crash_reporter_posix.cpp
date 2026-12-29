@@ -1,0 +1,157 @@
+#include "crash_reporter.h"
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+#if defined(__GLIBC__) || defined(__APPLE__) || \
+    (defined(__ANDROID__) && __ANDROID_API__ >= 33)
+#include <execinfo.h>
+#define CRIMSON_SHIFT_HAVE_BACKTRACE 1
+#endif
+#include <dlfcn.h>
+
+namespace crimson::diagnostics::crash {
+namespace {
+
+constexpr int kSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+std::array<char, 4096> g_report_prefix{};
+size_t g_report_prefix_length = 0;
+std::atomic_flag g_reported = ATOMIC_FLAG_INIT;
+std::array<std::byte, 64 * 1024> g_signal_stack{};
+
+const char* SignalName(int signal) {
+  switch (signal) {
+    case SIGSEGV: return "sigsegv";
+    case SIGBUS: return "sigbus";
+    case SIGILL: return "sigill";
+    case SIGFPE: return "sigfpe";
+    case SIGABRT: return "sigabrt";
+    default: return "signal";
+  }
+}
+
+void Write(int file, const char* text) { (void)!write(file, text, std::strlen(text)); }
+
+void WriteHex(int file, const char* label, uint64_t value) {
+  char buffer[40];
+  size_t length = 0;
+  for (const char* c = label; *c && length < 16; ++c) buffer[length++] = *c;
+  buffer[length++] = '0';
+  buffer[length++] = 'x';
+  for (int shift = 60; shift >= 0; shift -= 4) {
+    buffer[length++] = "0123456789ABCDEF"[(value >> shift) & 0xF];
+  }
+  buffer[length++] = '\n';
+  (void)!write(file, buffer, length);
+}
+
+uint64_t ProgramCounter(const void* context) {
+  const auto* user = static_cast<const ucontext_t*>(context);
+  if (!user) return 0;
+#if defined(__APPLE__) && defined(__x86_64__)
+  return user->uc_mcontext->__ss.__rip;
+#elif defined(__APPLE__) && defined(__aarch64__)
+  return user->uc_mcontext->__ss.__pc;
+#elif defined(__linux__) && defined(__x86_64__)
+  return uint64_t(user->uc_mcontext.gregs[REG_RIP]);
+#elif defined(__linux__) && defined(__aarch64__)
+  return user->uc_mcontext.pc;
+#else
+  return 0;
+#endif
+}
+
+void Handler(int signal, siginfo_t* info, void* context) {
+  if (!g_reported.test_and_set()) {
+    char path[4200];
+    std::memcpy(path, g_report_prefix.data(), g_report_prefix_length);
+    size_t length = g_report_prefix_length;
+    for (const char* c = SignalName(signal); *c; ++c) path[length++] = *c;
+    for (const char* c = ".txt"; *c; ++c) path[length++] = *c;
+    path[length] = '\0';
+    const int file = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (file >= 0) {
+      Write(file, "Crimson Shift fatal signal\nsignal=");
+      Write(file, SignalName(signal));
+      Write(file, "\n");
+      WriteHex(file, "fault_address=", uint64_t(uintptr_t(info ? info->si_addr : nullptr)));
+      const uint64_t pc = ProgramCounter(context);
+      WriteHex(file, "pc=", pc);
+      Dl_info module{};
+      if (pc && dladdr(reinterpret_cast<void*>(uintptr_t(pc)), &module) && module.dli_fname) {
+        Write(file, "pc_module=");
+        Write(file, module.dli_fname);
+        Write(file, "\n");
+        WriteHex(file, "pc_offset=", pc - uint64_t(uintptr_t(module.dli_fbase)));
+      }
+#if defined(CRIMSON_SHIFT_HAVE_BACKTRACE)
+      void* frames[64];
+      const int count = backtrace(frames, 64);
+      backtrace_symbols_fd(frames, count, file);
+#endif
+      close(file);
+    }
+  }
+  struct sigaction default_action {};
+  default_action.sa_handler = SIG_DFL;
+  sigemptyset(&default_action.sa_mask);
+  sigaction(signal, &default_action, nullptr);
+  raise(signal);
+}
+
+}  // namespace
+
+void Install(const std::filesystem::path& crash_root, const std::string& session_id) {
+  std::error_code ec;
+  std::filesystem::create_directories(crash_root, ec);
+  const std::string prefix = (crash_root / (session_id.empty() ? "crimson" : session_id)).string() + "-";
+  g_report_prefix_length = std::min(prefix.size(), g_report_prefix.size() - 1);
+  std::memcpy(g_report_prefix.data(), prefix.data(), g_report_prefix_length);
+#if defined(CRIMSON_SHIFT_HAVE_BACKTRACE)
+  void* frame;
+  backtrace(&frame, 1);
+#endif
+  stack_t stack{};
+  stack.ss_sp = g_signal_stack.data();
+  stack.ss_size = g_signal_stack.size();
+  sigaltstack(&stack, nullptr);
+  Refresh();
+}
+
+void Refresh() {
+  struct sigaction action {};
+  action.sa_sigaction = Handler;
+  action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigemptyset(&action.sa_mask);
+  for (const int signal : kSignals) {
+    struct sigaction current {};
+    if (sigaction(signal, nullptr, &current) == 0 && (current.sa_flags & SA_SIGINFO) &&
+        current.sa_sigaction && current.sa_sigaction != Handler) {
+      continue;
+    }
+    if (!(current.sa_flags & SA_SIGINFO) && current.sa_handler != SIG_DFL &&
+        current.sa_handler != SIG_IGN) {
+      continue;
+    }
+    sigaction(signal, &action, nullptr);
+  }
+}
+
+void RaiseAccessViolation() { raise(SIGSEGV); }
+
+void ExecuteNull() {
+  volatile uintptr_t null_target = 0;
+  reinterpret_cast<void (*)()>(null_target)();
+}
+
+}  // namespace crimson::diagnostics::crash
+#endif

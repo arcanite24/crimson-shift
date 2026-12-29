@@ -23,6 +23,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include "diagnostics/pcm_ring_buffer.h"
 #include "native_audio/fm4_audio_policy.h"
 
 REXCVAR_DEFINE_BOOL(crimson_guest_native_fmod_output, true, "Crimson Shift",
@@ -44,6 +45,8 @@ std::atomic<bool> g_driving_audio_active{false};
 std::atomic<bool> g_vo_passthrough{false};
 std::atomic<uint64_t> g_blocks_filtered{0};
 std::atomic<uint64_t> g_blocks_mixed_native{0};
+std::atomic<bool> g_session_xenos_tap_enabled{true};
+diagnostics::LockFreePcmRing g_xenos_pcm_ring{480000u, 48000u};
 
 constexpr uint32_t kWavSampleRate = 48000u;
 constexpr uint32_t kMaxDumpSamplesStereo = kWavSampleRate * 180u;  // 3 min cap (~34 MB)
@@ -82,6 +85,9 @@ class CrimsonAudioFrameSource final : public rex::audio::HostFrameSource {
     if (!frame) return;
     constexpr uint32_t kFrames = rex::audio::kRenderFrameChannelSamples;
     g_blocks_filtered.fetch_add(1u, std::memory_order_relaxed);
+    if (g_session_xenos_tap_enabled.load(std::memory_order_relaxed)) {
+      g_xenos_pcm_ring.PushPlanarBe(frame, frame + kFrames, kFrames);
+    }
 
     if (REXCVAR_GET(crimson_guest_native_fmod_output)) {
       NativeAudioPullFn fmv_fn = nullptr;
@@ -230,6 +236,15 @@ void FlushAudioDumpWav() {
               dump_path, double(pcm.size() / 2u) / double(kWavSampleRate), pcm.size() / 2u,
               g_blocks_filtered.load(std::memory_order_relaxed),
               g_blocks_mixed_native.load(std::memory_order_relaxed));
+}
+
+void SetSessionXenosAudioTapEnabled(bool enabled) {
+  g_session_xenos_tap_enabled.store(enabled, std::memory_order_release);
+}
+
+uint32_t CopyRecentXenosPcm(float* out_interleaved_lr, uint32_t max_frames,
+                            uint32_t* out_sample_rate) {
+  return g_xenos_pcm_ring.CopyRecent(out_interleaved_lr, max_frames, out_sample_rate);
 }
 
 }  // namespace crimson::guest_native

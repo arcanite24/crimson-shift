@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "diagnostics/session_event.h"
+
 namespace rex::input {
 class InputSystem;
 }
@@ -154,5 +156,12 @@ void PressRadioFromUi(int dir);
 
 bool IsReady();
 bool IsActive();
+
+uint32_t GetAudioAbiVersion();
+void SetAudioSessionRecordingEnabled(bool enabled);
+size_t DrainAudioMissingEvents(std::vector<diagnostics::SessionMissingEvent>& out,
+                               uint32_t max_events = 256u);
+uint32_t CopyRecentNativePcm(float* out_interleaved_lr, uint32_t max_frames,
+                             uint32_t* out_sample_rate);
 
 }  // namespace crimson::native_audio::forzatech_audio_bridge

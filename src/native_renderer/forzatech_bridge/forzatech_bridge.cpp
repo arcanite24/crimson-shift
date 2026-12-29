@@ -36,6 +36,8 @@
 #include <rex/system/xmemory.h>
 
 #include "diagnostics.h"
+#include "diagnostics/cpu_profiler.h"
+#include "diagnostics/frame_profiler.h"
 #include "guest_native/guest_native.h"
 #include "native_audio/fm4_audio_policy.h"
 #include "native_audio/forzatech_audio_bridge.h"
@@ -43,6 +45,9 @@
 #include "native_renderer/forzatech_bridge/coherent_pose_snapshot.h"
 #include "native_renderer/forzatech_bridge/fm4_promotion_m8.h"
 #include "native_renderer/forzatech_bridge/parity_bundle_writer.h"
+#include "stall_dump.h"
+#include "telemetry/forza_dash.h"
+#include "telemetry/telemetry_out.h"
 #include "ui4_screen_logger.h"
 
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
@@ -338,6 +343,8 @@ struct RenderApi {
   decltype(&shift_render_set_car_digital_gauge_rgba) set_car_digital_gauge_rgba = nullptr;
   decltype(&shift_render_clear_car_digital_gauge) clear_car_digital_gauge = nullptr;
   decltype(&shift_render_set_car_damage_ex) set_car_damage_ex = nullptr;
+  decltype(&shift_render_set_session_recording) set_session_recording = nullptr;
+  decltype(&shift_render_drain_missing_events) drain_missing_events = nullptr;
 
   bool Load() {
     if (handle) return true;
@@ -415,6 +422,10 @@ struct RenderApi {
         sym("shift_render_clear_car_digital_gauge"));
     set_car_damage_ex =
         reinterpret_cast<decltype(set_car_damage_ex)>(sym("shift_render_set_car_damage_ex"));
+    set_session_recording = reinterpret_cast<decltype(set_session_recording)>(
+        sym("shift_render_set_session_recording"));
+    drain_missing_events = reinterpret_cast<decltype(drain_missing_events)>(
+        sym("shift_render_drain_missing_events"));
 
     if (!create || !destroy || !mount_content || !record_frame) {
       REXLOG_ERROR("shift_forzatech_render missing required ABI v26 entry points");
@@ -455,6 +466,8 @@ struct RenderApi {
     set_car_digital_gauge_rgba = nullptr;
     clear_car_digital_gauge = nullptr;
     set_car_damage_ex = nullptr;
+    set_session_recording = nullptr;
+    drain_missing_events = nullptr;
   }
 };
 
@@ -711,6 +724,7 @@ class BridgeImpl {
   }
 
   void PublishCurrentSceneSnapshot(uint64_t seq) {
+    const uint64_t cap_start_ns = SteadyNowNs();
     SceneSnapshot snap{};
     snap.seq = seq;
 
@@ -1191,6 +1205,72 @@ class BridgeImpl {
       crimson::native_audio::forzatech_audio_bridge::UpdateFromGuestScene(ain);
     }
 
+    // Wave P1: Outbound Forza Data Out / SimHub UDP stream driven by verified TU4 ICarDynamics
+    // (dyn + 3760 + w * 1056) & CScoringManager.
+    if (crimson::telemetry::Wanted()) {
+      crimson::telemetry::CarSample sample{};
+      sample.driving = snap.valid_3d && !snap.is_showroom && !snap.is_paused && !snap.cars.empty();
+      if (sample.driving) {
+        const auto& pc = snap.cars[0];
+        sample.idle_rpm = 850.0f;
+        sample.redline_rpm = (snap.hud.redline_rpm > 2000.0f) ? snap.hud.redline_rpm : 7500.0f;
+        sample.rpm = (snap.hud.rpm > 100.0f)
+                         ? snap.hud.rpm
+                         : std::max(sample.idle_rpm, pc.rpm_norm * sample.redline_rpm);
+        sample.gear = pc.gear;
+        sample.speed_mps = pc.speed_mps;
+        sample.throttle = pc.throttle;
+        float rx[3]{}, ry[3]{}, rz[3]{};
+        QuatToBasisRows(pc.orientation_quat, rx, ry, rz);
+        sample.velocity_forward_mps =
+            pc.velocity[0] * rz[0] + pc.velocity[1] * rz[1] + pc.velocity[2] * rz[2];
+        for (int w = 0; w < 4; ++w) {
+          sample.wheel_slip[w] = pc.wheels[w].slip_ratio;
+          sample.wheel_slip_angle[w] = pc.wheels[w].slip_angle;
+          sample.wheel_speed_rad_s[w] = pc.wheels[w].omega_rad_s;
+        }
+        auto* ks_t = rex::system::kernel_state();
+        auto* mem_t = ks_t ? ks_t->memory() : nullptr;
+        if (mem_t && !snap.extracted_cars.empty() && snap.extracted_cars[0].car_addr != 0u) {
+          uint32_t dyn = 0u;
+          if (SafeReadGuestU32(mem_t, snap.extracted_cars[0].car_addr + fm4_cars::kCarDynamicsPtrOfs,
+                               dyn) &&
+              dyn != 0u) {
+            auto rd_f = [mem_t](uint32_t a, float& v) { return SafeReadGuestF32(mem_t, a, v); };
+            auto rd_u8 = [mem_t](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem_t, a, v); };
+            crimson::telemetry::PopulateFm4DynamicsControls(dyn, rd_f, rd_u8, sample);
+          }
+        }
+        sample.best_lap_s = snap.hud.best_lap_s;
+        sample.last_lap_s = snap.hud.last_lap_s;
+        sample.current_lap_s = snap.hud.current_lap_s;
+        sample.current_race_time_s = snap.hud.race_time_s;
+        sample.lap_number = static_cast<uint16_t>(std::max(0, snap.hud.lap));
+        sample.race_position = static_cast<uint8_t>(std::clamp(snap.hud.place, 0, 255));
+      }
+      crimson::telemetry::Send(sample);
+    }
+
+    const float capture_guest_ms = float(double(SteadyNowNs() - cap_start_ns) * 1e-6);
+    last_capture_ms_.store(double(capture_guest_ms), std::memory_order_relaxed);
+    if (crimson::diagnostics::IsCpuProfilerEnabled()) {
+      crimson::diagnostics::CpuProfilerWorldContext wctx{};
+      wctx.has_world_pos = snap.valid_3d;
+      if (snap.valid_3d) {
+        wctx.world_pos[0] = snap.eye_d[0];
+        wctx.world_pos[1] = snap.eye_d[1];
+        wctx.world_pos[2] = snap.eye_d[2];
+      }
+      wctx.loaded_cars = static_cast<uint32_t>(snap.cars.size());
+      wctx.prop_count = static_cast<uint32_t>(snap.smashable_bodies.size() +
+                                              snap.crowd_spectators.size() +
+                                              snap.animated_objects.size());
+      crimson::diagnostics::PublishCpuProfilerWorldContext(wctx);
+    }
+    crimson::stall::NoteFrame();
+    crimson::diagnostics::RecordProfilerFrame(seq, capture_guest_ms,
+                                              IsNativeActive() && snap.valid_3d);
+
     const bool lockstep = (REXCVAR_GET(crimson_native_renderer_compare) >= 1u) ||
                           (dual_cap_state_.load(std::memory_order_acquire) != 0u);
     OnVdSwapParity(seq, snap.valid_3d, lockstep);
@@ -1310,13 +1390,22 @@ class BridgeImpl {
     out.renderer_ready = IsRendererReady();
     out.native_active = IsNativeActive();
     out.full_bypass = out.native_active && REXCVAR_GET(crimson_native_renderer_bypass_stage) >= 4u;
+    out.capture_ms = last_capture_ms_.load(std::memory_order_relaxed);
     std::lock_guard cl(ctx_mutex_);
+    if (!loaded_world_spec_.empty()) {
+      std::snprintf(out.world_name, sizeof(out.world_name), "%s", loaded_world_spec_.c_str());
+    }
     if (ctx_ && api_.get_debug_stats) {
       ShiftRenderDebugStats st{};
       if (api_.get_debug_stats(ctx_, &st) == 0) {
         out.has_stats = true;
+        out.streaming_active = (st.streaming_active != 0u);
+        out.has_tod = (st.has_tod != 0u);
+        out.has_lut = (st.has_lut != 0u);
         out.render_w = st.render_w;
         out.render_h = st.render_h;
+        out.output_w = st.output_w;
+        out.output_h = st.output_h;
         out.msaa = st.msaa;
         out.resident_draws = st.resident_draws;
         out.draws_drawn = st.draws_drawn;
@@ -1326,13 +1415,73 @@ class BridgeImpl {
         out.world_triangles = st.world_triangles;
         out.world_chunks = st.world_chunks;
         out.world_tex_count = st.world_tex_count;
+        out.upload_queue = st.upload_queue;
         out.loaded_cars = st.loaded_cars;
+        out.car_procedural_fallbacks = st.car_procedural_fallbacks;
+        out.live_particles = st.live_particles;
+        out.skid_segments = st.skid_segments;
+        out.crowd_spectators = st.crowd_spectators;
+        out.active_debris = st.active_debris;
+        out.broken_props = st.broken_props;
         out.vram_used_bytes = st.vram_used_bytes;
         out.vram_budget_bytes = st.vram_budget_bytes;
+        out.world_tex_bytes = st.world_tex_bytes;
+        out.tod_hours = st.tod_hours;
+        out.adapted_luminance = last_adapted_lum_.load(std::memory_order_relaxed);
         out.gpu_frame_ms = st.gpu_frame_ms;
+        out.world_pos[0] = st.world_pos[0];
+        out.world_pos[1] = st.world_pos[1];
+        out.world_pos[2] = st.world_pos[2];
         std::snprintf(out.device_name, sizeof(out.device_name), "%s", st.device_name);
+        std::snprintf(out.features, sizeof(out.features), "%s", st.features);
       }
     }
+  }
+
+  void SetSessionRecordingEnabled(bool enabled) {
+    session_recording_enabled_.store(enabled, std::memory_order_release);
+    std::lock_guard cl(ctx_mutex_);
+    if (ctx_ && api_.set_session_recording) {
+      api_.set_session_recording(ctx_, enabled ? 1u : 0u);
+    }
+  }
+
+  size_t DrainRenderMissingEvents(std::vector<crimson::diagnostics::SessionMissingEvent>& out,
+                                  uint32_t max_events) {
+    if (max_events == 0u) return 0u;
+    std::vector<ShiftMissingEvent> raw(max_events);
+    uint32_t count = 0u;
+    {
+      std::lock_guard cl(ctx_mutex_);
+      if (ctx_ && api_.drain_missing_events) {
+        count = api_.drain_missing_events(ctx_, raw.data(), max_events);
+      }
+    }
+    out.reserve(out.size() + count);
+    for (uint32_t i = 0u; i < count; ++i) {
+      crimson::diagnostics::SessionMissingEvent e{};
+      e.category = raw[i].category;
+      e.count = raw[i].count;
+      e.first_frame = raw[i].first_frame;
+      e.last_frame = raw[i].last_frame;
+      e.car_id = raw[i].car_id;
+      std::memcpy(e.world_pos, raw[i].world_pos, sizeof(e.world_pos));
+      std::memcpy(e.key, raw[i].key, sizeof(e.key));
+      std::memcpy(e.detail, raw[i].detail, sizeof(e.detail));
+      out.push_back(e);
+    }
+    return count;
+  }
+
+  bool DumpNativeFrameManifest(const std::filesystem::path& target_dir, bool deep) {
+    std::lock_guard cl(ctx_mutex_);
+    if (!ctx_ || !api_.dump_frame_manifest) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(target_dir, ec);
+    char err[256]{};
+    const uint32_t flags = SHIFT_PARITY_DUMP_MANIFEST | (deep ? SHIFT_PARITY_DUMP_DEPTH : 0u);
+    return api_.dump_frame_manifest(ctx_, target_dir.string().c_str(), flags, err, sizeof(err)) ==
+           0;
   }
 
   std::atomic<bool> game_view_active_{false};
@@ -1525,6 +1674,10 @@ class BridgeImpl {
         }
       }
       if (api_.reset_auto_exposure) api_.reset_auto_exposure(created);
+      if (api_.set_session_recording) {
+        // Keep render missing-event ledger ready for F12 bug bundles and session recording.
+        api_.set_session_recording(created, 1u);
+      }
 
       {
         std::lock_guard cl(ctx_mutex_);
@@ -1834,7 +1987,9 @@ class BridgeImpl {
 
   void ExecuteRecord(void* vk_cmd, const RecordPayload& p) {
     if (world_switch_in_flight_.load(std::memory_order_acquire)) return;
+    const uint64_t t_mtx0 = SteadyNowNs();
     std::lock_guard cl(ctx_mutex_);
+    const float mutex_wait_ms = float(double(SteadyNowNs() - t_mtx0) * 1e-6);
     if (!ctx_ || !api_.record_frame) return;
 
     if (p.exposure_reset && api_.reset_auto_exposure) {
@@ -1866,6 +2021,7 @@ class BridgeImpl {
 
     // M4: Sync live guest vinyl liveries, per-car digital gauges, and damage_ex once car assets
     // finish streaming (shift_render_has_car_asset == 1). Zero silent fallbacks.
+    const uint64_t t_liv0 = SteadyNowNs();
     auto* ks = rex::system::kernel_state();
     auto* mem = ks ? ks->memory() : nullptr;
     if (mem && !p.snap.extracted_cars.empty()) {
@@ -1929,6 +2085,8 @@ class BridgeImpl {
         }
       }
     }
+
+    const float livery_sync_ms = float(double(SteadyNowNs() - t_liv0) * 1e-6);
 
     ShiftFrameDesc fd{};
     fd.frame_seq = p.snap.seq;
@@ -2036,8 +2194,78 @@ class BridgeImpl {
     char err[256]{};
     if (api_.record_frame(ctx_, &fd, &td, &info, err, sizeof(err)) != 0) {
       REXLOG_WARN("ForzaTech FM4 record_frame failed: {}", err);
-    } else if (info.adapted_luminance > 0.0f) {
-      last_adapted_lum_.store(info.adapted_luminance, std::memory_order_relaxed);
+    } else {
+      if (info.adapted_luminance > 0.0f) {
+        last_adapted_lum_.store(info.adapted_luminance, std::memory_order_relaxed);
+      }
+      crimson::diagnostics::NativeRecordSample nsample{};
+      nsample.frame_seq = p.snap.seq;
+      nsample.mutex_wait_ms = mutex_wait_ms;
+      nsample.livery_sync_ms = livery_sync_ms;
+      nsample.tod_lut_ms = info.cpu_ms.tod_lut_ms;
+      nsample.stream_poll_ms = info.cpu_ms.stream_poll_ms;
+      nsample.car_drain_ms = info.cpu_ms.car_drain_ms;
+      nsample.world_life_ms = info.cpu_ms.world_life_ms;
+      nsample.hud_build_ms = info.cpu_ms.hud_build_ms;
+      nsample.vk_record_ms = info.cpu_ms.vk_record_ms;
+      nsample.total_native_cpu_ms = info.cpu_ms.total_ms;
+      nsample.native_gpu_ms = info.gpu_frame_ms;
+      nsample.gpu_pass_count = std::min<uint32_t>(info.gpu_pass_count, 16u);
+      for (uint32_t pi = 0u; pi < nsample.gpu_pass_count; ++pi) {
+        std::snprintf(nsample.gpu_passes[pi].name, sizeof(nsample.gpu_passes[pi].name), "%s",
+                      info.gpu_passes[pi].name);
+        nsample.gpu_passes[pi].gpu_ms = info.gpu_passes[pi].gpu_ms;
+      }
+      crimson::diagnostics::RecordNativeRenderSample(nsample);
+
+      // Populate live DualCaptureMeta whenever an F12 lockstep pair is being captured.
+      if (dual_cap_state_.load(std::memory_order_acquire) != 0u) {
+        DualCaptureMeta dm{};
+        dm.valid = true;
+        dm.frame_seq = p.snap.seq;
+        dm.track_id = p.snap.track_id;
+        dm.game_mode = p.snap.game_mode;
+        dm.camera_mode = p.snap.camera_mode;
+        dm.width = p.target.width;
+        dm.height = p.target.height;
+        dm.time_of_day_sec = p.snap.time_of_day_sec;
+        dm.adapted_luminance = last_adapted_lum_.load(std::memory_order_relaxed);
+        dm.gpu_frame_ms = info.gpu_frame_ms;
+        dm.is_paused = p.snap.is_paused;
+        dm.is_showroom = p.snap.is_showroom;
+        std::memcpy(dm.eye_world, p.snap.eye_d, sizeof(dm.eye_world));
+        std::snprintf(dm.world_name, sizeof(dm.world_name), "%s", p.snap.world_spec.c_str());
+        std::snprintf(dm.prior_renderer, sizeof(dm.prior_renderer), "%s",
+                      REXCVAR_GET(crimson_native_renderer).c_str());
+        if (!p.snap.cars.empty()) {
+          dm.car_id = static_cast<uint32_t>(p.snap.cars[0].car_id);
+          std::snprintf(dm.car_media_name, sizeof(dm.car_media_name), "%s",
+                        p.snap.cars[0].media_name);
+          std::memcpy(dm.car_world, p.snap.cars[0].position, sizeof(dm.car_world));
+        }
+        if (api_.get_debug_stats) {
+          ShiftRenderDebugStats st{};
+          if (api_.get_debug_stats(ctx_, &st) == 0) {
+            dm.resident_draws = st.resident_draws;
+            dm.draws_drawn = st.draws_drawn;
+            dm.draws_culled = st.draws_culled;
+            dm.hiz_culled = st.hiz_culled;
+            dm.shadow_draws = st.shadow_draws;
+            dm.world_chunks = st.world_chunks;
+            dm.world_tex_count = st.world_tex_count;
+            dm.upload_queue = st.upload_queue;
+            dm.loaded_cars = st.loaded_cars;
+            dm.car_procedural_fallbacks = st.car_procedural_fallbacks;
+            dm.msaa = st.msaa;
+            dm.vram_used_bytes = st.vram_used_bytes;
+            dm.vram_budget_bytes = st.vram_budget_bytes;
+            if (dm.gpu_frame_ms <= 0.0f) dm.gpu_frame_ms = st.gpu_frame_ms;
+            std::snprintf(dm.device_name, sizeof(dm.device_name), "%s", st.device_name);
+          }
+        }
+        std::lock_guard dlk(dual_cap_mutex_);
+        dual_cap_meta_ = dm;
+      }
     }
 
     if (p.separate_hud_overlay && p.draw_native_hud && api_.record_hud_overlay &&
@@ -2228,6 +2456,8 @@ class BridgeImpl {
   std::atomic<uint64_t> stage4_exit_hold_seq_{0u};
   uint32_t stage4_stable_frames_ = 0u;
   uint64_t readback_track_gen_ = 0u;
+  std::atomic<double> last_capture_ms_{0.0};
+  std::atomic<bool> session_recording_enabled_{false};
   uint32_t frames_since_track_load_ = 0u;
   int last_readback_exempt_ = -1;
   uint64_t audio_coll_track_gen_ = 0u;
@@ -2765,6 +2995,43 @@ void NotifyDebugOverlayVisible(bool visible) {
   g_bridge.debug_overlay_visible_.store(visible, std::memory_order_relaxed);
 #else
   (void)visible;
+#endif
+}
+
+uint32_t GetRenderAbiVersion() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return SHIFT_FORZATECH_RENDER_ABI_VERSION;
+#else
+  return 0u;
+#endif
+}
+
+void SetSessionRecordingEnabled(bool enabled) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.SetSessionRecordingEnabled(enabled);
+#else
+  (void)enabled;
+#endif
+}
+
+size_t DrainRenderMissingEvents(std::vector<crimson::diagnostics::SessionMissingEvent>& out,
+                                uint32_t max_events) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.DrainRenderMissingEvents(out, max_events);
+#else
+  (void)out;
+  (void)max_events;
+  return 0u;
+#endif
+}
+
+bool DumpNativeFrameManifest(const std::filesystem::path& target_dir, bool deep) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  return g_bridge.DumpNativeFrameManifest(target_dir, deep);
+#else
+  (void)target_dir;
+  (void)deep;
+  return false;
 #endif
 }
 

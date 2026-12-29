@@ -76,6 +76,9 @@ void SetGuestVoPassthroughActive(bool active);
 bool IsGuestVoPassthroughActive();
 bool IsGuestVoSpeechEnergyActive();
 void FlushAudioDumpWav();
+void SetSessionXenosAudioTapEnabled(bool enabled);
+uint32_t CopyRecentXenosPcm(float* out_interleaved_lr, uint32_t max_frames,
+                            uint32_t* out_sample_rate);
 
 }  // namespace crimson::guest_native
 

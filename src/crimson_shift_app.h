@@ -32,7 +32,11 @@
 
 #include "config/host_config.h"
 #include "crash_dump.h"
+#include "crash_reporter.h"
 #include "diagnostics.h"
+#include "diagnostics/cpu_profiler.h"
+#include "diagnostics/frame_profiler.h"
+#include "diagnostics/session_recorder.h"
 #include "disc2_content.h"
 #include "fm4_render_test.h"
 #include "guest_native/guest_native.h"
@@ -41,8 +45,13 @@
 #include "native_renderer/guest_output_renderer.h"
 #include "native_renderer/shader_capture.h"
 #include "pad_script.h"
-#include "ui/f3_telemetry_overlay.h"
+#include "ui/bug_report_capture.h"
+#include "ui/cpu_profiler_overlay.h"
+#include "ui/debug_hud_panel.h"
+#include "ui/frame_inspector.h"
+#include "ui/host_style.h"
 #include "ui/hostui/host_ui.h"
+#include "ui/session_overlay.h"
 #include "ui/settings_menu.h"
 #include "ui4_screen_logger.h"
 #include "utility_drive.h"
@@ -108,6 +117,8 @@ class CrimsonShiftApp : public rex::ReXApp {
     }
 
     crimson::diagnostics::Initialize(paths.user_data_root);
+    crimson::diagnostics::crash::Install(paths.user_data_root / "crashes",
+                                         crimson::diagnostics::SessionId());
     paths.config_path = paths.user_data_root / "config" / "crimson_shift.toml";
     std::filesystem::create_directories(paths.config_path.parent_path(), ec);
     if (!std::filesystem::exists(paths.config_path, ec)) {
@@ -206,6 +217,10 @@ class CrimsonShiftApp : public rex::ReXApp {
     }
   }
 
+  void OnConfigureFonts(ImFontAtlas* atlas) override {
+    crimson::ui::ConfigureHostFonts(atlas, 1.0f);
+  }
+
   void OnPostSetup() override {
     auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
     crimson::native_renderer::InstallGuestOutputRenderer(graphics);
@@ -266,19 +281,86 @@ class CrimsonShiftApp : public rex::ReXApp {
         rex::cvar::GetFlagByName("crimson_native_audio") == "true", hw_preset.tier_id,
         wmv_audit.found);
 
-    f3_overlay_ = std::make_unique<crimson::ui::F3TelemetryOverlay>(imgui_drawer(), presenter());
-    rex::ui::RegisterBind("bind_f3_telemetry", "F3", "Toggle real-time F3 telemetry overlay",
-                          [this] {
-                            if (f3_overlay_) f3_overlay_->Toggle();
+    crimson::diagnostics::crash::Refresh();
+    crimson::diagnostics::InstallFrameProfiler();
+
+    auto toggle_renderer = [this] {
+      const std::string cur = rex::cvar::GetFlagByName("crimson_native_renderer");
+      const std::string next = (cur == "native") ? "xenos" : "native";
+      rex::cvar::SetFlagByName("crimson_native_renderer", next);
+      REXLOG_INFO("F5 toggled renderer -> {}", next);
+    };
+    auto capture_dual_pair = [this] {
+      crimson::ui::SaveBugReportPair(presenter());
+    };
+    auto capture_deep_pair = [this] {
+      crimson::ui::SaveSessionBookmark(presenter(), /*deep=*/true, /*audio_only=*/false);
+    };
+    auto capture_audio_clip = [this] {
+      crimson::ui::SaveSessionBookmark(presenter(), /*deep=*/false, /*audio_only=*/true);
+    };
+
+    // Register Shift+F12 / Ctrl+Shift+F3 / Shift+F3 BEFORE bare F12/F3 so chords are never shadowed.
+    rex::ui::RegisterBind("bind_renderer_toggle", "F5",
+                          "Toggle Native ForzaTech vs Xenos renderer", toggle_renderer);
+    rex::ui::RegisterBind("bind_session_capture_deep", "Shift+F12",
+                          "Capture deep RE bookmark (depth + manifest + paired 10 s audio)",
+                          capture_deep_pair);
+    rex::ui::RegisterBind("bind_dual_capture", "F12",
+                          "Capture synchronized Xenos vs Native dual-frame bundle + 10 s WAV",
+                          capture_dual_pair);
+    rex::ui::RegisterBind("bind_cpu_profiler_dump", "Ctrl+Shift+F3",
+                          "Dump CPU Profiler Mode JSON/CSV spike report", [] {
+                            if (crimson::diagnostics::IsCpuProfilerEnabled()) {
+                              crimson::diagnostics::RequestCpuProfilerDump("hotkey");
+                            }
                           });
+    rex::ui::RegisterBind("bind_cpu_profiler", "Shift+F3",
+                          "Toggle live CPU Profiler Mode (zero overhead when off)", [] {
+                            crimson::diagnostics::ToggleCpuProfiler();
+                          });
+    rex::ui::RegisterBind("bind_frame_inspector", "F7", "Open Xenos/Native Frame Inspector",
+                          [this] { ToggleFrameInspector(); });
+    rex::ui::RegisterBind("bind_perfetto_dump", "F9", "Dump Perfetto/Chrome frame trace JSON",
+                          [] { crimson::diagnostics::RequestManualTraceDump("manual"); });
     rex::ui::RegisterBind("bind_game_menu", "F6", "Open the in-game settings menu",
                           [this] { ToggleSettingsMenu(); });
-    rex::ui::RegisterBind("bind_dual_capture", "F12",
-                          "Capture synchronized Xenos vs Native dual-frame comparison",
-                          [this] { TriggerDualCapture(); });
+
+    crimson::ui::InstallDebugHudPanel(
+        {toggle_renderer, capture_dual_pair, capture_deep_pair, capture_audio_clip});
+
+    if (window()) {
+      window()->app_context().CallInUIThreadDeferred([this] {
+        if (!cpu_profiler_overlay_ && imgui_drawer()) {
+          cpu_profiler_overlay_ = crimson::ui::CreateCpuProfilerOverlay(imgui_drawer());
+        }
+      });
+    }
+    if (rex::cvar::GetFlagByName("crimson_session_record") == "true") {
+      rex::ui::RegisterBind("bind_session_audio_clip", "F11",
+                            "Capture paired 10 s audio-only clip when session recording is active",
+                            capture_audio_clip);
+      crimson::diagnostics::StartPlaytestSession();
+      if (window()) {
+        window()->app_context().CallInUIThreadDeferred(
+            [this, capture_dual_pair, capture_deep_pair, capture_audio_clip] {
+              if (!session_overlay_ && imgui_drawer()) {
+                session_overlay_ = crimson::ui::CreateSessionOverlay(
+                    imgui_drawer(),
+                    runtime() ? static_cast<rex::input::InputSystem*>(runtime()->input_system())
+                              : nullptr,
+                    {capture_dual_pair, capture_deep_pair, capture_audio_clip});
+              }
+            });
+      }
+    }
   }
 
   void OnShutdown() override {
+    crimson::ui::WaitForBugReportCapture();
+    crimson::diagnostics::StopPlaytestSession();
+    crimson::ui::UninstallDebugHudPanel();
+    crimson::diagnostics::UninstallFrameProfiler();
     crimson::ui4::SetGuestMemoryBase(nullptr);
     crimson::fm4_render_test::Stop();
     crimson::guest_native::RecordSummary();
@@ -287,10 +369,17 @@ class CrimsonShiftApp : public rex::ReXApp {
     crimson::native_renderer::forzatech_bridge::Uninstall(graphics);
     crimson::native_renderer::UninstallShaderCapture(graphics);
     crimson::native_renderer::UninstallGuestOutputRenderer(graphics);
+    rex::ui::UnregisterBind("bind_session_audio_clip");
+    rex::ui::UnregisterBind("bind_perfetto_dump");
+    rex::ui::UnregisterBind("bind_frame_inspector");
+    rex::ui::UnregisterBind("bind_cpu_profiler");
+    rex::ui::UnregisterBind("bind_cpu_profiler_dump");
+    rex::ui::UnregisterBind("bind_session_capture_deep");
     rex::ui::UnregisterBind("bind_dual_capture");
+    rex::ui::UnregisterBind("bind_renderer_toggle");
     rex::ui::UnregisterBind("bind_game_menu");
-    rex::ui::UnregisterBind("bind_f3_telemetry");
-    f3_overlay_.reset();
+    session_overlay_.reset();
+    cpu_profiler_overlay_.reset();
     host_ui_.reset();
   }
 
@@ -307,22 +396,10 @@ class CrimsonShiftApp : public rex::ReXApp {
     return graphics ? graphics->presenter() : nullptr;
   }
 
-  void TriggerDualCapture() {
-    std::string reason;
-    if (!crimson::native_renderer::forzatech_bridge::BeginDualCapture(&reason)) {
-      REXLOG_WARN("F12 DualCapture skipped: {}", reason);
-      return;
-    }
-    std::thread([this]() {
-      crimson::native_renderer::forzatech_bridge::DualCaptureMeta meta{};
-      if (crimson::native_renderer::forzatech_bridge::WaitForDualCaptureReady(meta, 5000u)) {
-        REXLOG_INFO("F12 DualCapture ready: frame={} world={} car={} {}x{}", meta.frame_seq,
-                    meta.world_name, meta.car_media_name, meta.width, meta.height);
-      } else {
-        REXLOG_WARN("F12 DualCapture timed out waiting for synchronized frame");
-      }
-      crimson::native_renderer::forzatech_bridge::EndDualCapture();
-    }).detach();
+  void ToggleFrameInspector() {
+    auto* graphics = runtime() ? runtime()->graphics_system() : nullptr;
+    if (!graphics || !imgui_drawer() || !immediate_drawer()) return;
+    new crimson::ui::FrameInspector(*imgui_drawer(), *immediate_drawer(), *graphics, false);
   }
 
   void ToggleSettingsMenu() {
@@ -369,5 +446,6 @@ class CrimsonShiftApp : public rex::ReXApp {
 
   std::unique_ptr<crimson::config::HostConfig> host_config_;
   std::unique_ptr<crimson::hostui::HostUi> host_ui_;
-  std::unique_ptr<crimson::ui::F3TelemetryOverlay> f3_overlay_;
+  std::unique_ptr<rex::ui::ImGuiDialog> cpu_profiler_overlay_;
+  std::unique_ptr<rex::ui::ImGuiDialog> session_overlay_;
 };

@@ -26,6 +26,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 
+#include "diagnostics/cpu_profiler.h"
 #include "native_audio/fm4_audio_policy.h"
 
 REXCVAR_DEFINE_BOOL(crimson_guest_native_audio_update, true, "Crimson Shift",
@@ -67,6 +68,7 @@ bool IsDlcVoBankLoaded() { return g_dlc_vo_bank_loaded.load(std::memory_order_re
 // Verified TU4 CAudioEngine::Update (0x822B87A0, vtable 0x82007D7C).
 extern "C" REX_FUNC(__imp__sub_822B87A0);
 extern "C" REX_FUNC(sub_822B87A0) {
+  crimson::diagnostics::ScopedCpuStage cpu_scope(crimson::diagnostics::CpuStage::kAudioUpdate);
   using namespace crimson::guest_native;
   using namespace crimson::native_audio::fm4_audio;
 

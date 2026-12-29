@@ -82,3 +82,35 @@ if(CRIMSON_SHIFT_HAS_FORZATECH_RENDER)
     )
     add_test(NAME fm4_hud_m6_tests COMMAND fm4_hud_m6_tests)
 endif()
+
+add_executable(frame_profiler_tests
+    frame_profiler_tests.cpp
+    "${CMAKE_SOURCE_DIR}/src/diagnostics/frame_profiler.cpp"
+)
+target_compile_definitions(frame_profiler_tests PRIVATE CRIMSON_HOST_TEST_STANDALONE=1)
+target_include_directories(frame_profiler_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME frame_profiler_tests COMMAND frame_profiler_tests)
+
+add_executable(cpu_profiler_tests
+    cpu_profiler_tests.cpp
+    "${CMAKE_SOURCE_DIR}/src/diagnostics/cpu_profiler.cpp"
+)
+target_compile_definitions(cpu_profiler_tests PRIVATE CRIMSON_HOST_TEST_STANDALONE=1)
+target_include_directories(cpu_profiler_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME cpu_profiler_tests COMMAND cpu_profiler_tests)
+
+add_executable(bug_report_capture_tests
+    bug_report_capture_tests.cpp
+    "${CMAKE_SOURCE_DIR}/src/diagnostics/session_recorder.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ui/png_writer.cpp"
+)
+target_compile_definitions(bug_report_capture_tests PRIVATE CRIMSON_HOST_TEST_STANDALONE=1)
+target_include_directories(bug_report_capture_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME bug_report_capture_tests COMMAND bug_report_capture_tests)
+
+add_executable(forza_dash_tests
+    forza_dash_tests.cpp
+    "${CMAKE_SOURCE_DIR}/src/telemetry/forza_dash.cpp"
+)
+target_include_directories(forza_dash_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME forza_dash_tests COMMAND forza_dash_tests)

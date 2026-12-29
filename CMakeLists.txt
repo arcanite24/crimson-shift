@@ -70,7 +70,14 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
     set(CRIMSON_SHIFT_SOURCES
         src/main.cpp
         src/diagnostics.cpp
+        src/diagnostics/cpu_profiler.cpp
+        src/diagnostics/frame_profiler.cpp
+        src/diagnostics/session_recorder.cpp
         src/crash_dump.cpp
+        src/crash_reporter_win.cpp
+        src/crash_reporter_posix.cpp
+        src/hitch_sampler_win.cpp
+        src/stall_dump.cpp
         src/utility_drive.cpp
         src/disc2_content.cpp
         src/lzx.cpp
@@ -94,7 +101,15 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
         src/native_renderer/forzatech_bridge/parity_bundle_writer.cpp
         src/native_audio/forzatech_audio_bridge.cpp
         src/platform/hardware_profile.cpp
-        src/ui/f3_telemetry_overlay.cpp
+        src/telemetry/forza_dash.cpp
+        src/telemetry/telemetry_out.cpp
+        src/ui/bug_report_capture.cpp
+        src/ui/cpu_profiler_overlay.cpp
+        src/ui/debug_hud_panel.cpp
+        src/ui/frame_inspector.cpp
+        src/ui/host_style.cpp
+        src/ui/png_writer.cpp
+        src/ui/session_overlay.cpp
         src/ui/settings_menu.cpp
         src/ui/hostui/bitmap_font.cpp
         src/ui/hostui/fh1_archive.cpp
@@ -126,7 +141,7 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
 
     rexglue_setup_target(crimson_shift GPU_PLUGINS fh1)
     if(WIN32)
-        target_link_libraries(crimson_shift PRIVATE dbghelp)
+        target_link_libraries(crimson_shift PRIVATE dbghelp ws2_32)
     endif()
 
     if(CRIMSON_SHIFT_HAS_FORZATECH_RENDER)

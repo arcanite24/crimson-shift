@@ -31,6 +31,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include "diagnostics/pcm_ring_buffer.h"
 #include "guest_native/guest_native.h"
 #include "native_audio/fm4_audio_policy.h"
 
@@ -74,6 +75,9 @@ struct AudioApi {
   using RadioPressFn = void (*)(ShiftAudioContext*, int32_t);
   using RenderStereoFn = int32_t (*)(ShiftAudioContext*, float*, int32_t);
   using GetStatsFn = int32_t (*)(ShiftAudioContext*, ShiftAudioStats*);
+  using SetSessionRecFn = void (*)(ShiftAudioContext*, uint8_t);
+  using CopyRecentPcmFn = uint32_t (*)(ShiftAudioContext*, float*, uint32_t, uint32_t*);
+  using DrainMissingFn = uint32_t (*)(ShiftAudioContext*, ShiftAudioMissingEvent*, uint32_t);
 
   CreateFn create = nullptr;
   DestroyFn destroy = nullptr;
@@ -94,6 +98,9 @@ struct AudioApi {
   RadioPressFn radio_press = nullptr;
   RenderStereoFn render_stereo = nullptr;
   GetStatsFn get_stats = nullptr;
+  SetSessionRecFn set_session_recording = nullptr;
+  CopyRecentPcmFn copy_recent_pcm = nullptr;
+  DrainMissingFn drain_missing_events = nullptr;
 };
 
 struct AudioBridgeState {
@@ -103,6 +110,8 @@ struct AudioBridgeState {
   std::atomic<bool> shutting_down{false};
   std::atomic<bool> ready{false};
   std::atomic<bool> driving_active{false};
+  std::atomic<bool> session_recording_requested{false};
+  diagnostics::LockFreePcmRing local_pcm_ring{480000u, 48000u};
 #if defined(_WIN32)
   HMODULE dll = nullptr;
 #endif
@@ -189,6 +198,12 @@ bool LoadAudioApi(const std::filesystem::path& path) {
   g_audio.api.render_stereo =
       reinterpret_cast<AudioApi::RenderStereoFn>(sym("shift_audio_render_stereo"));
   g_audio.api.get_stats = reinterpret_cast<AudioApi::GetStatsFn>(sym("shift_audio_get_stats"));
+  g_audio.api.set_session_recording = reinterpret_cast<AudioApi::SetSessionRecFn>(
+      sym("shift_audio_set_session_recording"));
+  g_audio.api.copy_recent_pcm =
+      reinterpret_cast<AudioApi::CopyRecentPcmFn>(sym("shift_audio_copy_recent_pcm"));
+  g_audio.api.drain_missing_events =
+      reinterpret_cast<AudioApi::DrainMissingFn>(sym("shift_audio_drain_missing_events"));
   return g_audio.api.create && g_audio.api.destroy && g_audio.api.mount_and_open &&
          g_audio.api.render_stereo;
 #else
@@ -202,7 +217,11 @@ int PullNativeStereo(void* /*user*/, float* out_interleaved_lr, int frames) {
       !out_interleaved_lr || frames <= 0) {
     return 0;
   }
-  return int(g_audio.api.render_stereo(g_audio.ctx, out_interleaved_lr, int32_t(frames)));
+  const int got = int(g_audio.api.render_stereo(g_audio.ctx, out_interleaved_lr, int32_t(frames)));
+  if (got > 0) {
+    g_audio.local_pcm_ring.PushInterleaved(out_interleaved_lr, uint32_t(got));
+  }
+  return got;
 }
 
 void MountAudioWorker(MountConfig mount) {
@@ -264,6 +283,10 @@ void MountAudioWorker(MountConfig mount) {
     g_audio.ctx = ctx;
     g_audio.current_world = "Alps";
     g_audio.current_car = "FOR_Ka_11";
+    if (g_audio.api.set_session_recording) {
+      // Enable rolling 10 s PCM ring + missing-event capture immediately so F12 always has audio.
+      g_audio.api.set_session_recording(ctx, 1u);
+    }
   }
   g_audio.ready.store(true, std::memory_order_release);
   guest_native::SetNativeAudioEngineSource(&PullNativeStereo, nullptr);
@@ -279,6 +302,8 @@ struct AudioBridgeState {
   bool installed = false;
   std::atomic<bool> ready{false};
   std::atomic<bool> driving_active{false};
+  std::atomic<bool> session_recording_requested{false};
+  diagnostics::LockFreePcmRing local_pcm_ring{480000u, 48000u};
 };
 AudioBridgeState g_audio;
 
@@ -653,6 +678,81 @@ void PressRadioFromUi(int dir) {
 bool IsReady() { return g_audio.ready.load(std::memory_order_acquire); }
 bool IsActive() {
   return g_audio.ready.load(std::memory_order_acquire) && REXCVAR_GET(crimson_native_audio);
+}
+
+uint32_t GetAudioAbiVersion() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  return SHIFT_FORZATECH_AUDIO_ABI_VERSION;
+#else
+  return 0u;
+#endif
+}
+
+void SetAudioSessionRecordingEnabled(bool enabled) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  g_audio.session_recording_requested.store(enabled, std::memory_order_release);
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.set_session_recording) {
+    // Keep ring alive for F12 audio capture even when session recording stops.
+    g_audio.api.set_session_recording(g_audio.ctx, enabled ? 1u : 1u);
+  }
+#else
+  (void)enabled;
+#endif
+}
+
+size_t DrainAudioMissingEvents(std::vector<diagnostics::SessionMissingEvent>& out,
+                               uint32_t max_events) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire) || max_events == 0u) return 0u;
+  std::vector<ShiftAudioMissingEvent> raw(max_events);
+  uint32_t count = 0u;
+  {
+    std::lock_guard lock(g_audio.mutex);
+    if (g_audio.ctx && g_audio.api.drain_missing_events) {
+      count = g_audio.api.drain_missing_events(g_audio.ctx, raw.data(), max_events);
+    }
+  }
+  out.reserve(out.size() + count);
+  for (uint32_t i = 0u; i < count; ++i) {
+    diagnostics::SessionMissingEvent e{};
+    e.category = raw[i].category;
+    e.count = raw[i].count;
+    e.first_frame = raw[i].first_frame;
+    e.last_frame = raw[i].last_frame;
+    e.car_id = raw[i].car_id;
+    std::memcpy(e.world_pos, raw[i].world_pos, sizeof(e.world_pos));
+    std::memcpy(e.key, raw[i].key, sizeof(e.key));
+    std::memcpy(e.detail, raw[i].detail, sizeof(e.detail));
+    out.push_back(e);
+  }
+  return count;
+#else
+  (void)out;
+  (void)max_events;
+  return 0u;
+#endif
+}
+
+uint32_t CopyRecentNativePcm(float* out_interleaved_lr, uint32_t max_frames,
+                             uint32_t* out_sample_rate) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (g_audio.ready.load(std::memory_order_acquire)) {
+    std::lock_guard lock(g_audio.mutex);
+    if (g_audio.ctx && g_audio.api.copy_recent_pcm) {
+      const uint32_t got =
+          g_audio.api.copy_recent_pcm(g_audio.ctx, out_interleaved_lr, max_frames, out_sample_rate);
+      if (got > 0u) return got;
+    }
+  }
+  return g_audio.local_pcm_ring.CopyRecent(out_interleaved_lr, max_frames, out_sample_rate);
+#else
+  if (out_sample_rate) *out_sample_rate = 48000u;
+  (void)out_interleaved_lr;
+  (void)max_frames;
+  return 0u;
+#endif
 }
 
 }  // namespace crimson::native_audio::forzatech_audio_bridge
