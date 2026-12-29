@@ -132,10 +132,26 @@ void TestFpvsPvsExtractionAndSafetyInvariant() {
     mem.WriteU32(kCsr + uint32_t(i) * 4u, csr[i]);
   }
 
-  // Active zones at track+2960: [0, -1, ...]
-  mem.WriteU32(kTrack + kTrackActiveZonesCurr + 0u, 0u);
-  for (uint32_t z = 1u; z < kTrackMaxActivePvsZones; ++z) {
-    mem.WriteU32(kTrack + kTrackActiveZonesCurr + z * 4u, 0xFFFFFFFFu);
+  // Persistent CPVSZoneTracker[0] at track + 2648: active zone 0 in +52..+60 (current window).
+  // Deliberately populate transient delta array track + 2960 with [-1,-1,-1,-1,-1,-1]
+  // (steady-state Le Mans condition) to prove ExtractFm4TrackPvsState reads track + 2648!
+  const uint32_t tracker0 = kTrack + kTrackPvsTrackerArrayOfs;
+  const uint32_t tracker1 = kTrack + kTrackPvsTrackerArrayOfs + kTrackPvsTrackerStride;
+  mem.WriteU32(tracker0 + kPvsTrackerCurrZonesOfs + 0u, 0u);
+  mem.WriteU32(tracker0 + kPvsTrackerCurrZonesOfs + 4u, 0xFFFFFFFFu);
+  mem.WriteU32(tracker0 + kPvsTrackerCurrZonesOfs + 8u, 0xFFFFFFFFu);
+  mem.WriteU32(tracker0 + kPvsTrackerCommittedZonesOfs + 0u, 0u);
+  mem.WriteU32(tracker0 + kPvsTrackerCommittedZonesOfs + 4u, 0xFFFFFFFFu);
+  mem.WriteU32(tracker0 + kPvsTrackerCommittedZonesOfs + 8u, 0xFFFFFFFFu);
+  mem.WriteU32(tracker0 + kPvsTrackerCurrZoneCountOfs, 1u);
+  for (uint32_t k = 0u; k < kPvsTrackerZonesPerTracker; ++k) {
+    mem.WriteU32(tracker1 + kPvsTrackerCurrZonesOfs + k * 4u, 0xFFFFFFFFu);
+    mem.WriteU32(tracker1 + kPvsTrackerCommittedZonesOfs + k * 4u, 0xFFFFFFFFu);
+  }
+  mem.WriteU32(tracker1 + kPvsTrackerCurrZoneCountOfs, 0u);
+  for (uint32_t z = 0u; z < kTrackMaxActivePvsZones; ++z) {
+    mem.WriteU32(kTrack + kTrackDeltaZonesNew + z * 4u, 0xFFFFFFFFu);
+    mem.WriteU32(kTrack + kTrackDeltaZonesOld + z * 4u, 0xFFFFFFFFu);
   }
 
   // CPVSManager at track+2332: 2 zones (84B stride).
@@ -165,6 +181,8 @@ void TestFpvsPvsExtractionAndSafetyInvariant() {
         "valid FM4 FPVS 0x1B state must extract");
 
   Check(snap.valid && snap.pvs_active, "PVS must be marked active");
+  Check(snap.active_zones[0] == 0 && snap.active_zones[1] == -1,
+        "persistent active_zones must come from CPVSZoneTracker at track+2648 even when track+2960 is -1");
   Check(snap.track_name == "TopGear", "track name from +1828");
   Check(snap.ribbon_index == 2u && snap.tod_index == 1u, "ribbon +3000 & ToD +5200");
   Check(snap.total_fpvs_oids == kInstCount, "total FPVS instances == 12");
@@ -186,10 +204,43 @@ void TestFpvsPvsExtractionAndSafetyInvariant() {
   Check(!no_csr.pvs_active && no_csr.pvs_hidden_oids.empty(),
         "missing CSR must NEVER emit raw model_id into inst_idx hidden_world_oids");
 
-  // Restore CSR and run Negative control 2: unpopulated PVS MUST NOT hide world!
+  // Restore CSR and run Negative control 2 (Le Mans suite_03 regression):
+  // Uninitialized CPVSZoneTracker ([-1,-1,-1] at track+2648 & +2788) MUST fail open
+  // (pvs_active == false, 0 hidden OIDs) EVEN WHEN partial streaming refcounts at track+1904
+  // are non-zero AND stale zone IDs sit in the transient delta array at track+2960!
   mem.WriteU32(kTrack + kTrackModelToInstCsrBegin, kCsr);
   mem.WriteU32(kTrack + kTrackModelToInstCsrEnd, kCsr + uint32_t(csr.size()) * 4u);
-  mem.WriteU32(kTrack + kTrackActiveZonesCurr + 0u, 0xFFFFFFFFu);
+  mem.WriteU32(tracker0 + kPvsTrackerCurrZonesOfs + 0u, 0xFFFFFFFFu);
+  mem.WriteU32(tracker0 + kPvsTrackerCommittedZonesOfs + 0u, 0xFFFFFFFFu);
+  mem.WriteU32(tracker0 + kPvsTrackerCurrZoneCountOfs, 0u);
+  mem.WriteU32(kTrack + kTrackDeltaZonesOld + 0u, 0u);  // stale delta value MUST be ignored!
+  Fm4TrackPvsSnapshot uninit_tracker{};
+  Check(ExtractFm4TrackPvsState(
+            kTrack, [&](uint32_t a, uint32_t& v) { return mem.ReadU32(a, v); },
+            [&](uint32_t a, uint16_t& v) { return mem.ReadU16(a, v); },
+            [&](uint32_t a, uint8_t& v) { return mem.ReadU8(a, v); }, uninit_tracker),
+        "uninitialized tracker still returns valid struct");
+  Check(!uninit_tracker.pvs_active && uninit_tracker.pvs_hidden_oids.empty() &&
+            uninit_tracker.visible_oids == kInstCount && uninit_tracker.active_zones[0] == -1,
+        "uninitialized CPVSZoneTracker must NEVER hide OIDs from partial track+1904 refcounts or stale track+2960");
+
+  // Negative control 3: second tracker (track+2788) active zone 1 keeps zone 1 models visible too!
+  mem.WriteU32(tracker0 + kPvsTrackerCurrZonesOfs + 0u, 0u);
+  mem.WriteU32(tracker1 + kPvsTrackerCurrZonesOfs + 0u, 1u);
+  Fm4TrackPvsSnapshot both_active{};
+  Check(ExtractFm4TrackPvsState(
+            kTrack, [&](uint32_t a, uint32_t& v) { return mem.ReadU32(a, v); },
+            [&](uint32_t a, uint16_t& v) { return mem.ReadU16(a, v); },
+            [&](uint32_t a, uint8_t& v) { return mem.ReadU8(a, v); }, both_active),
+        "both CPVSZoneTrackers active must extract");
+  Check(both_active.pvs_active && both_active.pvs_hidden_oids.empty() &&
+            both_active.visible_oids == kInstCount &&
+            both_active.active_zones[0] == 0 && both_active.active_zones[1] == 1,
+        "both active trackers (0 and 1) must union their active zones so zero OIDs are hidden");
+
+  // Negative control 4: completely unpopulated PVS refcount + tracker MUST NOT hide world!
+  mem.WriteU32(tracker0 + kPvsTrackerCurrZonesOfs + 0u, 0xFFFFFFFFu);
+  mem.WriteU32(tracker1 + kPvsTrackerCurrZonesOfs + 0u, 0xFFFFFFFFu);
   for (uint32_t i = 0u; i < kModelCount; ++i) {
     mem.WriteU8(kModelRefs + i * kTrackInstRefStride + 0u, 0u);
     mem.WriteU8(kModelRefs + i * kTrackInstRefStride + 1u, 0u);

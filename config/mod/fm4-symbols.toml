@@ -82,9 +82,13 @@ pvs_track_load = { address = "0x82931408", confidence = "confirmed", source = "f
 pvs_deserialize_pvs = { address = "0x82899B20", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 pvs_deserialize_patch = { address = "0x8289A210", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 pvs_apply_patch = { address = "0x82898F80", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
-pvs_update_zones = { address = "0x829308A0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+pvs_update_zones = { address = "0x822A83C0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CTrackPresentation vt@0x82007AB0; updates CPVSZoneTracker[2] at track+2648 stride 140)" }
+pvs_update_streaming = { address = "0x82930410", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CTrackPresentation vt@0x82007AB4; applies delta arrays track+2936/+2960 to refcounts)" }
+pvs_tracker_update = { address = "0x82924268", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CPVSZoneTracker::Update; writes current 3-zone window at tracker+52..+60, count at +64)" }
+pvs_tracker_commit = { address = "0x829259E8", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CPVSZoneTracker::Commit; copies tracker+52..+60 -> +40..+48, +20 -> +28)" }
+pvs_tracker_collect_deltas = { address = "0x8291EAE0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (copies tracker+52..+60 -> track+2936, tracker+40..+48 -> track+2960)" }
+pvs_render_prep = { address = "0x829308A0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CTrackPresentation render-prep)" }
 pvs_cull_and_submit = { address = "0x82930BC0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
-pvs_query_helper = { address = "0x82930410", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 smash_race_load_collobjs = { address = "0x826E0E78", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 smash_race_session_vtbl = { address = "0x82001F88", confidence = "confirmed", source = "generated TU4 PPC (sub_826E3C88)" }
 smash_race_session_start = { address = "0x826E0320", confidence = "confirmed", source = "generated TU4 PPC (CRaceSession vtbl slot 5)" }

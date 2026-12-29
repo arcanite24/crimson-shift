@@ -7,7 +7,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$root = [IO.Path]::GetFullPath($ExtractedRoot)
+$root = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($ExtractedRoot)
 $parent = Split-Path -Parent $root
 $tuDir = Join-Path $parent 'update/disc001'
 $disc2Dir = Join-Path $parent 'content'

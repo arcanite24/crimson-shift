@@ -47,8 +47,26 @@ inline constexpr uint32_t kTrackBaseInstVecEnd = 2372u;
 inline constexpr uint32_t kTrackPatchInstVecBegin = 2400u;    // 80B/instance .pvspatch added table
 inline constexpr uint32_t kTrackPatchInstVecEnd = 2404u;
 inline constexpr uint32_t kTrackInstRecordStride = 80u;
-inline constexpr uint32_t kTrackActiveZonesPrev = 2936u;      // 6 x i32 prev active zone IDs (-1 term)
-inline constexpr uint32_t kTrackActiveZonesCurr = 2960u;      // 6 x i32 curr active zone IDs (-1 term)
+// Verified sub_822A83C0 / sub_82924268 / sub_829259E8 / sub_8291EAE0:
+// track+2648 embeds 2 persistent CPVSZoneTracker structs (stride 140B):
+//   +20 i32 current primary zone, +28 i32 committed primary zone,
+//   +40 3x i32 committed active zone window, +52 3x i32 current active zone window,
+//   +64 u32 current active zone count (0..3).
+// track+2936 and track+2960 are transient per-frame delta arrays cleared to -1 on
+// zone-change frames and never guaranteed populated on steady-state frames.
+inline constexpr uint32_t kTrackPvsTrackerArrayOfs = 2648u;
+inline constexpr uint32_t kTrackPvsTrackerCount = 2u;
+inline constexpr uint32_t kTrackPvsTrackerStride = 140u;
+inline constexpr uint32_t kPvsTrackerCurrPrimaryZoneOfs = 20u;
+inline constexpr uint32_t kPvsTrackerCommittedPrimaryZoneOfs = 28u;
+inline constexpr uint32_t kPvsTrackerCommittedZonesOfs = 40u;
+inline constexpr uint32_t kPvsTrackerCurrZonesOfs = 52u;
+inline constexpr uint32_t kPvsTrackerCurrZoneCountOfs = 64u;
+inline constexpr uint32_t kPvsTrackerZonesPerTracker = 3u;
+inline constexpr uint32_t kTrackDeltaZonesNew = 2936u;        // transient 6x i32 delta array (do NOT read as persistent!)
+inline constexpr uint32_t kTrackDeltaZonesOld = 2960u;        // transient 6x i32 delta array (do NOT read as persistent!)
+inline constexpr uint32_t kTrackActiveZonesPrev = kTrackDeltaZonesNew;
+inline constexpr uint32_t kTrackActiveZonesCurr = kTrackDeltaZonesOld;
 inline constexpr uint32_t kTrackRibbonIndexOfs = 3000u;       // u32 ribbon index
 inline constexpr uint32_t kTrackTodIndexOfs = 5200u;          // u32 discrete Multi-TOD index
 
@@ -220,11 +238,13 @@ struct Fm4TrackPvsSnapshot {
 //     matching shift-engine's world_backend.cpp `visual_batches_[bi].world_oid = inst_idx`!
 //   - track+2064/+2068: CTrackRenderModelInstance*[] (`total_instances`)
 //   - track+2332: embedded CPVSManager (+4/+8 = 84B zones; zone+0/+4 = u16[] inst_idx list)
-//   - track+2960: 6 x i32 curr_active_zones (-1 terminated)
+//   - track+2648: embedded CPVSZoneTracker[2] (stride 140B; persistent active zones at +52..+60,
+//     committed fallback at +40..+48, maintained by sub_82924268/sub_829259E8)
 //   - track+3000: u32 ribbon_index, track+5200: u32 tod_index
 // Any render instance managed by at least one PVS zone is hidden iff its curr_ref <= 0
 // AND it is not referenced by any currently active zone (strictly guarded by
-// any_active_ref so an unpopulated/uninitialized PVS table NEVER hides the world).
+// >= 1 valid persistent active zone from track+2648 AND any_active_ref AND CSR so an
+// uninitialized tracker or partial streaming refcount table NEVER silently hides the world).
 template <typename ReadU32Fn, typename ReadU16Fn, typename ReadU8Fn>
 inline bool ExtractFm4TrackPvsState(uint32_t track_addr, ReadU32Fn&& read_u32,
                                     ReadU16Fn&& read_u16, ReadU8Fn&& read_u8,
@@ -298,14 +318,7 @@ inline bool ExtractFm4TrackPvsState(uint32_t track_addr, ReadU32Fn&& read_u32,
     out.tod_index = tod_idx;
   }
 
-  for (uint32_t z = 0u; z < kTrackMaxActivePvsZones; ++z) {
-    uint32_t raw_z = 0xFFFFFFFFu;
-    if (read_u32(track_addr + kTrackActiveZonesCurr + z * 4u, raw_z)) {
-      out.active_zones[z] = static_cast<int32_t>(raw_z);
-    }
-  }
-
-  // Read CPVSManager zone array (84B stride) to discover which inst_idx entries are PVS-managed.
+  // Read CPVSManager zone array (84B stride) to discover zone_count and PVS-managed models.
   const uint32_t pvs_mgr = track_addr + kTrackPvsManagerOfs;
   uint32_t zones_begin = 0u, zones_end = 0u;
   if (!read_u32(pvs_mgr + kPvsMgrZonesBegin, zones_begin) ||
@@ -317,6 +330,37 @@ inline bool ExtractFm4TrackPvsState(uint32_t track_addr, ReadU32Fn&& read_u32,
   const uint32_t zone_count = (zones_end - zones_begin) / kPvsMgrZoneStride;
   if (zone_count == 0u || zone_count > kTrackMaxPvsZones) {
     return false;
+  }
+
+  // Read persistent active zones from CPVSZoneTracker[2] at track + 2648 (stride 140B),
+  // NEVER from the transient per-frame delta arrays at track + 2936 / + 2960.
+  uint32_t valid_active_zone_count = 0u;
+  auto push_active_zone = [&](int32_t zid) {
+    if (zid < 0 || static_cast<uint32_t>(zid) >= zone_count) return;
+    for (uint32_t i = 0u; i < valid_active_zone_count; ++i) {
+      if (out.active_zones[i] == zid) return;
+    }
+    if (valid_active_zone_count < kTrackMaxActivePvsZones) {
+      out.active_zones[valid_active_zone_count++] = zid;
+    }
+  };
+  for (uint32_t t = 0u; t < kTrackPvsTrackerCount; ++t) {
+    const uint32_t tracker_addr = track_addr + kTrackPvsTrackerArrayOfs + t * kTrackPvsTrackerStride;
+    const uint32_t before = valid_active_zone_count;
+    for (uint32_t k = 0u; k < kPvsTrackerZonesPerTracker; ++k) {
+      uint32_t raw_z = 0xFFFFFFFFu;
+      if (read_u32(tracker_addr + kPvsTrackerCurrZonesOfs + k * 4u, raw_z)) {
+        push_active_zone(static_cast<int32_t>(raw_z));
+      }
+    }
+    if (valid_active_zone_count == before) {
+      for (uint32_t k = 0u; k < kPvsTrackerZonesPerTracker; ++k) {
+        uint32_t raw_z = 0xFFFFFFFFu;
+        if (read_u32(tracker_addr + kPvsTrackerCommittedZonesOfs + k * 4u, raw_z)) {
+          push_active_zone(static_cast<int32_t>(raw_z));
+        }
+      }
+    }
   }
 
   std::vector<uint8_t> pvs_managed(model_count, 0u);
@@ -376,11 +420,13 @@ inline bool ExtractFm4TrackPvsState(uint32_t track_addr, ReadU32Fn&& read_u32,
 
   out.valid = true;
   out.total_fpvs_oids = out.total_instances;
-  out.pvs_active = (any_active_ref && have_model_to_inst_csr);
+  // Require >= 1 valid persistent active zone from CPVSZoneTracker (track + 2648)
+  // before enabling PVS hiding (fail-open / zero silent hiding on uninitialized tracker).
+  out.pvs_active = (valid_active_zone_count > 0u && any_active_ref && have_model_to_inst_csr);
   out.visible_oids = 0u;
   out.pvs_hidden_oids.clear();
 
-  if (any_active_ref && have_model_to_inst_csr) {
+  if (out.pvs_active) {
     // 3. Translate hidden model_id (0..model_count-1) into shift-engine's exact
     //    fm3_instances[inst_idx] world_oid space using TU4's live track+2284 CSR table.
     //    Zero Silent Fallbacks: never emit raw model_id if CSR is missing/corrupt.
