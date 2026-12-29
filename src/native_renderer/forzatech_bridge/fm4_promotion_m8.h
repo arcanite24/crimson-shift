@@ -24,11 +24,12 @@ struct GraphicsPresetKey {
   uint8_t shadow_cascades = 3u;
   float anisotropy = 16.0f;
   bool strict_retail = false;
+  uint64_t abi30_extra_hash = 0u;
 
   bool operator==(const GraphicsPresetKey& o) const {
     return quality_preset == o.quality_preset && msaa == o.msaa && shadow_size == o.shadow_size &&
            shadow_cascades == o.shadow_cascades && anisotropy == o.anisotropy &&
-           strict_retail == o.strict_retail;
+           strict_retail == o.strict_retail && abi30_extra_hash == o.abi30_extra_hash;
   }
   bool operator!=(const GraphicsPresetKey& o) const { return !(*this == o); }
 };

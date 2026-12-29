@@ -30,6 +30,7 @@
 #include <thread>
 #include <utility>
 
+#include "auto_start.h"
 #include "config/host_config.h"
 #include "crash_dump.h"
 #include "crash_reporter.h"
@@ -40,25 +41,43 @@
 #include "disc2_content.h"
 #include "fm4_render_test.h"
 #include "guest_native/guest_native.h"
+#include "guest_native/loading_screen.h"
+#include "hud_toggle.h"
 #include "native_audio/forzatech_audio_bridge.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "native_renderer/guest_output_renderer.h"
 #include "native_renderer/shader_capture.h"
 #include "pad_script.h"
+#include "platform/display_hdr.h"
+#include "platform/graphics_probe.h"
+#include "platform/hardware_profile.h"
+#include "platform/host_platform.h"
+#include "save_backups.h"
+#include "save_sync.h"
 #include "ui/bug_report_capture.h"
 #include "ui/cpu_profiler_overlay.h"
 #include "ui/debug_hud_panel.h"
 #include "ui/frame_inspector.h"
 #include "ui/host_style.h"
 #include "ui/hostui/host_ui.h"
+#include "ui/photo_export.h"
 #include "ui/session_overlay.h"
 #include "ui/settings_menu.h"
+#include "ui/xam_dialogs.h"
 #include "ui4_screen_logger.h"
 #include "utility_drive.h"
 #include "native_renderer/forzatech_bridge/fm4_promotion_m8.h"
-#include "platform/hardware_profile.h"
 
 REXCVAR_DECLARE(std::string, gpu_backend);
+REXCVAR_DEFINE_BOOL(crimson_shift_disable_eco_qos, true, "Crimson Shift",
+                    "Disable Windows 11 EcoQoS and request 1 ms timer resolution")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(crimson_display_hdr, false, "Crimson Shift",
+                    "Turn on Windows display HDR while Crimson Shift runs and restore on exit")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(crimson_save_sync_folder, "", "Crimson Shift",
+                      "Optional folder for cross-device save sync (Syncthing/Dropbox/OneDrive)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
 class CrimsonShiftApp : public rex::ReXApp {
  public:
@@ -117,8 +136,29 @@ class CrimsonShiftApp : public rex::ReXApp {
     }
 
     crimson::diagnostics::Initialize(paths.user_data_root);
+    crimson::platform::ApplyProcessPerformancePolicy(REXCVAR_GET(crimson_shift_disable_eco_qos));
+    crimson::platform::SetDisplayHdrRestoreFile(paths.user_data_root / "config" / "hdr-restore.txt");
+    crimson::platform::RestoreDisplayHdr();
+    const uint32_t vk_ver = crimson::platform::BestVulkanDeviceApiVersion();
+    REXLOG_INFO("Graphics probe: Vulkan max API {}.{}.{}, D3D11 FL11={}",
+                (vk_ver >> 22) & 0x7Fu, (vk_ver >> 12) & 0x3FFu, vk_ver & 0xFFFu,
+                crimson::platform::HasDirect3D11FeatureLevel11() ? "yes" : "no");
     crimson::diagnostics::crash::Install(paths.user_data_root / "crashes",
                                          crimson::diagnostics::SessionId());
+    const auto backup_root = paths.user_data_root / "save_backups";
+    crimson::SaveBackups::ApplyPendingRestore(paths.user_data_root, backup_root);
+    save_backups_ = std::make_unique<crimson::SaveBackups>(paths.user_data_root, backup_root, 10u);
+    const std::string sync_folder = REXCVAR_GET(crimson_save_sync_folder);
+    if (!sync_folder.empty()) {
+      save_sync_ = std::make_unique<crimson::SaveSync>(
+          paths.user_data_root, paths.user_data_root, std::filesystem::path(sync_folder), "");
+      save_sync_->Startup();
+      save_backups_->SetOnSnapshot([this](const std::filesystem::path& copy) {
+        if (save_sync_) save_sync_->Export(copy);
+      });
+    }
+    save_backups_->Start();
+    (void)crimson::auto_start::Configure(paths.user_data_root);
     paths.config_path = paths.user_data_root / "config" / "crimson_shift.toml";
     std::filesystem::create_directories(paths.config_path.parent_path(), ec);
     if (!std::filesystem::exists(paths.config_path, ec)) {
@@ -323,8 +363,16 @@ class CrimsonShiftApp : public rex::ReXApp {
                           [this] { ToggleFrameInspector(); });
     rex::ui::RegisterBind("bind_perfetto_dump", "F9", "Dump Perfetto/Chrome frame trace JSON",
                           [] { crimson::diagnostics::RequestManualTraceDump("manual"); });
+    rex::ui::RegisterBind("bind_save_photo", "F8", "Save clean guest output PNG photo",
+                          [this] { crimson::ui::SavePhoto(presenter()); });
+    rex::ui::RegisterBind("bind_hud_toggle", "F10", "Toggle race HUD visibility for screenshots",
+                          [] { crimson::hud::Toggle(); });
     rex::ui::RegisterBind("bind_game_menu", "F6", "Open the in-game settings menu",
                           [this] { ToggleSettingsMenu(); });
+    if (REXCVAR_GET(crimson_display_hdr) && window()) {
+      const auto res = crimson::platform::TurnOnDisplayHdr(nullptr);
+      REXLOG_INFO("Display HDR at startup: {}", crimson::platform::DisplayHdrResultName(res));
+    }
 
     crimson::ui::InstallDebugHudPanel(
         {toggle_renderer, capture_dual_pair, capture_deep_pair, capture_audio_clip});
@@ -357,7 +405,17 @@ class CrimsonShiftApp : public rex::ReXApp {
   }
 
   void OnShutdown() override {
+    crimson::ui::WaitForPhoto();
     crimson::ui::WaitForBugReportCapture();
+    crimson::platform::RestoreDisplayHdr();
+    if (save_sync_) {
+      save_sync_->StopWatching();
+      save_sync_.reset();
+    }
+    if (save_backups_) {
+      save_backups_->Stop();
+      save_backups_.reset();
+    }
     crimson::diagnostics::StopPlaytestSession();
     crimson::ui::UninstallDebugHudPanel();
     crimson::diagnostics::UninstallFrameProfiler();
@@ -371,6 +429,8 @@ class CrimsonShiftApp : public rex::ReXApp {
     crimson::native_renderer::UninstallGuestOutputRenderer(graphics);
     rex::ui::UnregisterBind("bind_session_audio_clip");
     rex::ui::UnregisterBind("bind_perfetto_dump");
+    rex::ui::UnregisterBind("bind_save_photo");
+    rex::ui::UnregisterBind("bind_hud_toggle");
     rex::ui::UnregisterBind("bind_frame_inspector");
     rex::ui::UnregisterBind("bind_cpu_profiler");
     rex::ui::UnregisterBind("bind_cpu_profiler_dump");
@@ -436,6 +496,17 @@ class CrimsonShiftApp : public rex::ReXApp {
       auto* p = presenter();
       return p ? p->GetFrameGenerators() : std::vector<rex::ui::UpscalerInfo>{};
     };
+    services.save_photo = [this] { crimson::ui::SavePhoto(presenter()); };
+    services.capture_dual_pair = [this] { crimson::ui::SaveBugReportPair(presenter()); };
+    services.set_windows_hdr = [this](bool on) {
+      if (on && window()) {
+        (void)crimson::platform::TurnOnDisplayHdr(nullptr);
+      } else if (!on) {
+        (void)crimson::platform::RestoreDisplayHdr();
+      }
+    };
+    services.save_backups = save_backups_.get();
+    services.save_sync = save_sync_.get();
     services.quit = [this] {
       app_context().CallInUIThread([this] {
         if (window() && OnWindowCloseRequested()) window()->RequestClose();
@@ -445,6 +516,8 @@ class CrimsonShiftApp : public rex::ReXApp {
   }
 
   std::unique_ptr<crimson::config::HostConfig> host_config_;
+  std::unique_ptr<crimson::SaveBackups> save_backups_;
+  std::unique_ptr<crimson::SaveSync> save_sync_;
   std::unique_ptr<crimson::hostui::HostUi> host_ui_;
   std::unique_ptr<rex::ui::ImGuiDialog> cpu_profiler_overlay_;
   std::unique_ptr<rex::ui::ImGuiDialog> session_overlay_;

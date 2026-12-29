@@ -684,6 +684,15 @@ inline bool ExtractFm4RaceCars(uint32_t race_session_addr, ReadU32Fn&& read_u32,
         float dirt = 0.0f;
         (void)read_f32(car_addr + kCarBodyDirtF32Ofs, dirt);
         ec.has_damage = ExtractFm4CarDamage(model_ptr, dirt, read_u32, read_u8, read_f32, ec.damage);
+        if (ec.has_damage) {
+          float wheel_offroad = 0.0f;
+          for (int w = 0; w < 4; ++w) {
+            if (cs.wheels[w].contact && cs.wheels[w].surface_index > 1u) {
+              wheel_offroad = std::max(wheel_offroad, std::clamp(std::fabs(cs.wheels[w].slip_ratio), 0.0f, 1.0f));
+            }
+          }
+          ec.damage.tyre_dirt = std::clamp(std::max(ec.damage.tyre_dirt, dirt * 0.65f + wheel_offroad * 0.35f), 0.0f, 1.0f);
+        }
         (void)ParseFm4TextureHandle(model_ptr + kCarModelLiverySetOfs, read_u32, ec.livery_tex);
       }
       if (!ec.livery_tex.valid) {
@@ -698,6 +707,18 @@ inline bool ExtractFm4RaceCars(uint32_t race_session_addr, ReadU32Fn&& read_u32,
       cs.has_lamp_vectors = 1u;
       cs.dynamic_lights_amount[0] = (std::isfinite(brake) && brake > 0.1f) ? 1.0f : 0.0f;
       cs.dynamic_lights_amount[1] = (cs.gear < 0) ? 1.0f : 0.0f;
+    }
+    // Populate ABI v30 extended lamp vectors, exhaust backfire pulse, paint finish, and FM4 race gloves.
+    cs.dynamic_lights_2[0] = cs.dynamic_lights_amount[0];
+    cs.dynamic_lights_2[1] = cs.dynamic_lights_amount[1];
+    cs.dynamic_lights_2[2] = cs.dynamic_lights_amount[2];
+    cs.dynamic_lights_2[3] = cs.dynamic_lights_amount[3];
+    cs.dynamic_lights_3[0] = cs.dynamic_lights_amount[0];
+    cs.dynamic_lights_3[1] = cs.dynamic_lights_amount[1];
+    cs.backfire_pulse = (cs.shifting && cs.rpm_norm > 0.72f) ? 1u : 0u;
+    cs.driver_hands_mode = 0u;  // FM4 circuit racing gloves (Driver02)
+    if (cs.has_paint_override == 0u) {
+      cs.paint_finish = 0u;
     }
 
     // Also fill CoherentSimPoseSnapshot slot when requested (at 360 Hz sim-step commit!).

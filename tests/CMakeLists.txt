@@ -139,3 +139,42 @@ add_executable(forza_dash_tests
 )
 target_include_directories(forza_dash_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
 add_test(NAME forza_dash_tests COMMAND forza_dash_tests)
+
+add_executable(loading_screen_aspect_test
+    loading_screen_aspect_test.cpp
+    "${CMAKE_SOURCE_DIR}/src/guest_native/loading_screen.cpp"
+)
+target_compile_definitions(loading_screen_aspect_test PRIVATE CRIMSON_HOST_TEST_STANDALONE=1)
+target_include_directories(loading_screen_aspect_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME loading_screen_aspect_test COMMAND loading_screen_aspect_test)
+
+add_executable(upscaler_motion_vectors_tests
+    upscaler_motion_vectors_tests.cpp
+)
+target_include_directories(upscaler_motion_vectors_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME upscaler_motion_vectors_tests COMMAND upscaler_motion_vectors_tests)
+
+add_executable(head_tracking_tests
+    head_tracking_tests.cpp
+    "${CMAKE_SOURCE_DIR}/src/head_tracking/head_tracking.cpp"
+)
+target_compile_definitions(head_tracking_tests PRIVATE CRIMSON_HOST_TEST_STANDALONE=1)
+target_include_directories(head_tracking_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME head_tracking_tests COMMAND head_tracking_tests)
+
+add_executable(wheel_ffb_tests
+    wheel_ffb_tests.cpp
+    "${CMAKE_SOURCE_DIR}/src/guest_native/wheel_ffb.cpp"
+)
+target_compile_definitions(wheel_ffb_tests PRIVATE CRIMSON_HOST_TEST_STANDALONE=1)
+target_include_directories(wheel_ffb_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME wheel_ffb_tests COMMAND wheel_ffb_tests)
+
+add_executable(settings_menu_tests
+    settings_menu_tests.cpp
+)
+target_include_directories(settings_menu_tests PRIVATE
+    "${CMAKE_SOURCE_DIR}/src"
+    "${CRIMSON_SHIFT_SDK_SOURCE_DIR}/include"
+)
+add_test(NAME settings_menu_tests COMMAND settings_menu_tests)

@@ -69,6 +69,7 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
 
     set(CRIMSON_SHIFT_SOURCES
         src/main.cpp
+        src/cpu_baseline_guard.cpp
         src/diagnostics.cpp
         src/diagnostics/cpu_profiler.cpp
         src/diagnostics/frame_profiler.cpp
@@ -85,7 +86,12 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
         src/fm4_render_test.cpp
         src/ui4_screen_logger.cpp
         src/ring_wait.cpp
+        src/auto_start.cpp
+        src/hud_toggle.cpp
+        src/save_backups.cpp
+        src/save_sync.cpp
         src/config/host_config.cpp
+        src/head_tracking/head_tracking.cpp
         src/guest_native/guest_native.cpp
         src/guest_native/crt_math.cpp
         src/guest_native/lzx_decoder.cpp
@@ -95,6 +101,8 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
         src/guest_native/voice_chat.cpp
         src/guest_native/ui_update.cpp
         src/guest_native/ui4_passive_ppc_hooks.cpp
+        src/guest_native/loading_screen.cpp
+        src/guest_native/wheel_ffb.cpp
         src/guest_native/scene_cull.cpp
         src/native_renderer/guest_output_renderer.cpp
         src/native_renderer/shader_capture.cpp
@@ -107,7 +115,11 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
         src/native_renderer/ui4_bridge/ui4_texture_registry.cpp
         src/native_renderer/ui4_bridge/ui4_thumbnail_writeback.cpp
         src/native_audio/forzatech_audio_bridge.cpp
+        src/platform/display_hdr.cpp
+        src/platform/graphics_probe.cpp
         src/platform/hardware_profile.cpp
+        src/platform/host_platform.cpp
+        "${CRIMSON_SHIFT_SDK_SOURCE_DIR}/thirdparty/crypto/sha256.cpp"
         src/telemetry/forza_dash.cpp
         src/telemetry/telemetry_out.cpp
         src/ui/bug_report_capture.cpp
@@ -115,9 +127,11 @@ if(NOT CRIMSON_SHIFT_HOST_TESTS_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src
         src/ui/debug_hud_panel.cpp
         src/ui/frame_inspector.cpp
         src/ui/host_style.cpp
+        src/ui/photo_export.cpp
         src/ui/png_writer.cpp
         src/ui/session_overlay.cpp
         src/ui/settings_menu.cpp
+        src/ui/xam_dialogs.cpp
         src/ui/hostui/bitmap_font.cpp
         src/ui/hostui/fh1_archive.cpp
         src/ui/hostui/glyph_atlas.cpp

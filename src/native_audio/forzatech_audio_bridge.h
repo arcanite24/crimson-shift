@@ -129,6 +129,18 @@ void TriggerFreeroamStinger(uint32_t kind);
 void PushShowcase(const ShowcaseAudioInput& showcase);
 void TriggerFirework(float dist_m, float pan_lr, float gain = 1.0f);
 
+// Wave P5: Audio ABI v10 master/bus gains, dynamic range, race audio state, UI cues,
+// guest-authoritative mix & dynamics snapshots.
+void SetMasterGain(float gain);
+void SetBusGains(float engine, float opponents, float tyres, float wind, float ambience,
+                 float music);
+void SetFullDynamicRange(bool on);
+void SetRaceAudioState(int32_t race_mode, int32_t countdown_stage, int32_t race_kind,
+                       double sequence_s);
+void TriggerUiCue(uint32_t cue);
+void SyncDynamicsSnapshots(const int32_t group_snapshot_ids[9]);
+void ApplyHostAudioSettings();
+
 struct RadioHudSnapshot {
   int32_t station_id = -1;
   bool off = true;

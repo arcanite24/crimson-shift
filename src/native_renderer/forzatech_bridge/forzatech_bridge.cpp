@@ -39,6 +39,9 @@
 #include "diagnostics/cpu_profiler.h"
 #include "diagnostics/frame_profiler.h"
 #include "guest_native/guest_native.h"
+#include "guest_native/loading_screen.h"
+#include "head_tracking/head_tracking.h"
+#include "hud_toggle.h"
 #include "native_audio/fm4_audio_policy.h"
 #include "native_audio/forzatech_audio_bridge.h"
 #include "native_renderer/forzatech_bridge/bridge_view_policy.h"
@@ -85,12 +88,12 @@ REXCVAR_DEFINE_STRING(crimson_native_renderer, "native", "Crimson Native Rendere
                       "Vulkan 1.3 default) or 'xenos' (legacy reference)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_UINT32(crimson_native_renderer_bypass_stage, 4, "Crimson Native Renderer",
-                      "Native ForzaTech Xenos bypass stage (0=off, 1..4; default: 4 zero-Xenos)")
-    .range(0u, 4u)
+                      "Native ForzaTech Xenos bypass stage (0=off, 1..5; 5=zero-Xenos full lifecycle)")
+    .range(0u, 5u)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_UINT32(crimson_native_renderer_quality, 4, "Crimson Native Renderer",
-                      "Native ForzaTech quality preset (0=Low .. 4=Retail Pure)")
-    .range(0u, 4u)
+                      "Native ForzaTech quality preset (0=Low .. 4=Retail Pure, 5=Custom, 6=NextGen)")
+    .range(0u, 6u)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_UINT32(crimson_native_renderer_compare, 0, "Crimson Native Renderer",
                       "Lockstep Xenos vs Native compare mode (0=off, 1..5)")
@@ -129,6 +132,82 @@ REXCVAR_DEFINE_UINT32(crimson_native_render_scale_pct, 100, "Crimson Native Rend
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(crimson_native_negate_world_z, false, "Crimson Native Renderer",
                     "Negate world Z coordinates when building Vulkan view-projection")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+// Wave P5: Full ABI v30 granular graphics toggles exposed in F6 GRAPHICS tab.
+REXCVAR_DEFINE_UINT32(crimson_native_vrs, 0, "Crimson Native Renderer",
+                      "Variable Rate Shading (0=Off, 1=On)")
+    .range(0u, 1u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_hdr_aa, 0, "Crimson Native Renderer",
+                      "HDR AA Resolve mode (0=LinearMSAA, 1=TonemapMSAA, 2=TAA, 3=UpscalerNativeAA)")
+    .range(0u, 3u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_rt_mode, 0, "Crimson Native Renderer",
+                      "Ray tracing mode (0=Off, 1=Hybrid, 2=PathTrace)")
+    .range(0u, 2u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_rt_bounces, 1, "Crimson Native Renderer",
+                      "Ray tracing bounces (1..4)")
+    .range(1u, 4u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_rt_spp, 1, "Crimson Native Renderer",
+                      "Ray tracing samples per pixel (1..4)")
+    .range(1u, 4u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(crimson_native_rt_denoise, true, "Crimson Native Renderer",
+                    "Enable ray tracing spatial-temporal denoiser")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_ssao, 0, "Crimson Native Renderer",
+                      "SSAO quality (0=Off, 1=Low, 2=Med, 3=High)")
+    .range(0u, 3u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_ssr, 0, "Crimson Native Renderer",
+                      "Screen-space reflections (0=Off, 1=Low, 2=High)")
+    .range(0u, 2u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_volumetric_fog, 0, "Crimson Native Renderer",
+                      "Volumetric fog quality (0=Off, 1=Low, 2=High)")
+    .range(0u, 2u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_tonemapper, 0, "Crimson Native Renderer",
+                      "Tonemapper (0=Hable, 1=ACES, 2=AgX, 3=Reinhard)")
+    .range(0u, 3u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_weather_quality, 0, "Crimson Native Renderer",
+                      "Dynamic weather tier (0=Off, 1=Wetness, 2=Puddles, 3=Full)")
+    .range(0u, 3u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_weather_preset, 0, "Crimson Native Renderer",
+                      "Weather preset (0=Dry, 1=Dynamic, 2=Overcast, 3=Rain, 4=Storm)")
+    .range(0u, 4u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_atmosphere_quality, 0, "Crimson Native Renderer",
+                      "Atmosphere tier (0=Retail, 1=RayleighMie, 2=Full)")
+    .range(0u, 2u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_cloud_shadows, 0, "Crimson Native Renderer",
+                      "Cloud shadows (0=Off, 1=SingleLayer, 2=DualLayer)")
+    .range(0u, 2u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_pbr_ibl_quality, 0, "Crimson Native Renderer",
+                      "PBR/IBL quality (0=Retail, 1=SpecAA+Fresnel, 2=Full)")
+    .range(0u, 2u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_foliage_quality, 0, "Crimson Native Renderer",
+                      "Foliage quality (0=Retail, 1=SSS, 2=SSS+Wind)")
+    .range(0u, 2u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_bloom_grading, 0, "Crimson Native Renderer",
+                      "Bloom & grading mode (0=Retail, 1=DualBand, 2=Full)")
+    .range(0u, 2u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_headlight_shadows, 0, "Crimson Native Renderer",
+                      "Headlight shadows (0=Off, 1=Player, 2=PlayerAndNearest)")
+    .range(0u, 2u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_UINT32(crimson_native_water_quality, 0, "Crimson Native Renderer",
+                      "Water shader quality (0=Retail, 1=Enhanced)")
+    .range(0u, 1u)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace crimson::native_renderer::forzatech_bridge {
@@ -234,11 +313,13 @@ inline bool SafeReadGuestMat4(rex::memory::Memory* mem, uint32_t addr, float out
 bool BuildVulkanVpFromGuestView(const float v_guest[16], const float p_guest[16],
                                 bool negate_world_z, double out_vp[16], double out_eye[3],
                                 float& out_fov_y, float& out_near, float& out_far,
-                                float& out_proj00, float& out_proj11) {
+                                float& out_proj00, float& out_proj11,
+                                float override_fov_y = 0.0f, double override_aspect = 0.0,
+                                const crimson::head_tracking::Pose* ht_pose = nullptr) {
   const double zs = negate_world_z ? -1.0 : 1.0;
-  const double rx = v_guest[0], ry = v_guest[4], rz = v_guest[8] * zs, rt = v_guest[12];
-  const double ux = v_guest[1], uy = v_guest[5], uz = v_guest[9] * zs, ut = v_guest[13];
-  const double fx = v_guest[2], fy = v_guest[6], fz = v_guest[10] * zs, ft = v_guest[14];
+  double rx = v_guest[0], ry = v_guest[4], rz = v_guest[8] * zs, rt = v_guest[12];
+  double ux = v_guest[1], uy = v_guest[5], uz = v_guest[9] * zs, ut = v_guest[13];
+  double fx = v_guest[2], fy = v_guest[6], fz = v_guest[10] * zs, ft = v_guest[14];
   const double r2 = rx * rx + ry * ry + rz * rz;
   const double u2 = ux * ux + uy * uy + uz * uz;
   const double f2 = fx * fx + fy * fy + fz * fz;
@@ -250,6 +331,21 @@ bool BuildVulkanVpFromGuestView(const float v_guest[16], const float p_guest[16]
   const double e2 =
       out_eye[0] * out_eye[0] + out_eye[1] * out_eye[1] + out_eye[2] * out_eye[2];
   if (!std::isfinite(e2) || e2 > 1.0e11) return false;
+
+  if (ht_pose != nullptr) {
+    float r_f[3] = {float(rx), float(ry), float(rz)};
+    float u_f[3] = {float(ux), float(uy), float(uz)};
+    float f_f[3] = {float(fx), float(fy), float(fz)};
+    float e_f[3] = {float(out_eye[0]), float(out_eye[1]), float(out_eye[2])};
+    crimson::head_tracking::ApplyPoseToCockpitCamera(*ht_pose, r_f, u_f, f_f, e_f);
+    rx = r_f[0]; ry = r_f[1]; rz = r_f[2];
+    ux = u_f[0]; uy = u_f[1]; uz = u_f[2];
+    fx = f_f[0]; fy = f_f[1]; fz = f_f[2];
+    out_eye[0] = e_f[0]; out_eye[1] = e_f[1]; out_eye[2] = e_f[2];
+    rt = -(rx * out_eye[0] + ry * out_eye[1] + rz * out_eye[2]);
+    ut = -(ux * out_eye[0] + uy * out_eye[1] + uz * out_eye[2]);
+    ft = -(fx * out_eye[0] + fy * out_eye[1] + fz * out_eye[2]);
+  }
 
   // Derive FOV, aspect, near, far directly from verified CPresentationView + 208 proj matrix.
   double f = std::fabs(double(p_guest[5]));
@@ -263,6 +359,13 @@ bool BuildVulkanVpFromGuestView(const float v_guest[16], const float p_guest[16]
   } else {
     out_fov_y = 60.0f * 3.14159265f / 180.0f;
     f = 1.0 / std::tan(double(out_fov_y) * 0.5);
+  }
+  if (override_fov_y > 0.05f && override_fov_y < 3.0f) {
+    out_fov_y = override_fov_y;
+    f = 1.0 / std::tan(double(out_fov_y) * 0.5);
+  }
+  if (override_aspect > 0.25 && override_aspect < 8.0) {
+    aspect = override_aspect;
   }
 
   double zn = 0.25;
@@ -350,6 +453,10 @@ struct RenderApi {
   decltype(&shift_render_set_car_digital_gauge_rgba) set_car_digital_gauge_rgba = nullptr;
   decltype(&shift_render_clear_car_digital_gauge) clear_car_digital_gauge = nullptr;
   decltype(&shift_render_set_car_damage_ex) set_car_damage_ex = nullptr;
+  decltype(&shift_render_trigger_collision_vfx) trigger_collision_vfx = nullptr;
+  decltype(&shift_render_trigger_collision_vfx_ex) trigger_collision_vfx_ex = nullptr;
+  decltype(&shift_render_trigger_world_vfx) trigger_world_vfx = nullptr;
+  decltype(&shift_render_trim_caches) trim_caches = nullptr;
   decltype(&shift_render_submit_ui4_stream) submit_ui4_stream = nullptr;
   decltype(&shift_render_car_thumbnail_rgba) car_thumbnail_rgba = nullptr;
   decltype(&shift_fmv_open_file) fmv_open_file = nullptr;
@@ -439,6 +546,13 @@ struct RenderApi {
         sym("shift_render_clear_car_digital_gauge"));
     set_car_damage_ex =
         reinterpret_cast<decltype(set_car_damage_ex)>(sym("shift_render_set_car_damage_ex"));
+    trigger_collision_vfx = reinterpret_cast<decltype(trigger_collision_vfx)>(
+        sym("shift_render_trigger_collision_vfx"));
+    trigger_collision_vfx_ex = reinterpret_cast<decltype(trigger_collision_vfx_ex)>(
+        sym("shift_render_trigger_collision_vfx_ex"));
+    trigger_world_vfx =
+        reinterpret_cast<decltype(trigger_world_vfx)>(sym("shift_render_trigger_world_vfx"));
+    trim_caches = reinterpret_cast<decltype(trim_caches)>(sym("shift_render_trim_caches"));
     submit_ui4_stream =
         reinterpret_cast<decltype(submit_ui4_stream)>(sym("shift_render_submit_ui4_stream"));
     car_thumbnail_rgba =
@@ -541,6 +655,9 @@ struct SceneSnapshot {
   float proj11 = -1.0f;
   double view_proj_d[16]{};
   double eye_d[3]{};
+  float guest_view[16]{};
+  float guest_proj[16]{};
+  bool has_guest_vp = false;
   std::string world_spec;
   ShiftAuthLightingState auth_lighting{};
   float auth_c222_sky_scale[4]{};
@@ -713,6 +830,7 @@ class BridgeImpl {
     bool ui4_owns_hud = false;
     bool ui4_lockstep_exact = false;
     bool is_fmv = false;
+    bool want_motion = false;
     uint64_t ui4_frame_seq = 0u;
     uint32_t compare_mode = 0u;
     float jitter_x = 0.0f;
@@ -824,6 +942,9 @@ class BridgeImpl {
     last_time_ = now;
 
     if (cam_valid) {
+      std::memcpy(snap.guest_view, v_guest, sizeof(snap.guest_view));
+      std::memcpy(snap.guest_proj, p_guest, sizeof(snap.guest_proj));
+      snap.has_guest_vp = true;
       const bool neg_z = REXCVAR_GET(crimson_native_negate_world_z);
       snap.valid_3d = BuildVulkanVpFromGuestView(v_guest, p_guest, neg_z, snap.view_proj_d,
                                                  snap.eye_d, snap.fov_y, snap.near_plane,
@@ -1699,10 +1820,44 @@ class BridgeImpl {
     d.model_lod = 3u;
     d.draw_distance = 3u;
     d.car_detail = 1u;
+    d.vrs = uint8_t(REXCVAR_GET(crimson_native_vrs));
+    d.hdr_aa_mode = uint8_t(REXCVAR_GET(crimson_native_hdr_aa));
+    d.rt_mode = uint8_t(REXCVAR_GET(crimson_native_rt_mode));
+    d.rt_bounces = uint8_t(REXCVAR_GET(crimson_native_rt_bounces));
+    d.rt_spp = uint8_t(REXCVAR_GET(crimson_native_rt_spp));
+    d.rt_denoise = REXCVAR_GET(crimson_native_rt_denoise) ? 1u : 0u;
+    d.ssao = uint8_t(REXCVAR_GET(crimson_native_ssao));
+    d.ssr = uint8_t(REXCVAR_GET(crimson_native_ssr));
+    d.volumetric_fog = uint8_t(REXCVAR_GET(crimson_native_volumetric_fog));
+    d.tonemapper = uint8_t(REXCVAR_GET(crimson_native_tonemapper));
+    d.weather_quality = uint8_t(REXCVAR_GET(crimson_native_weather_quality));
+    d.weather_preset = uint8_t(REXCVAR_GET(crimson_native_weather_preset));
+    d.atmosphere_quality = uint8_t(REXCVAR_GET(crimson_native_atmosphere_quality));
+    d.cloud_shadows = uint8_t(REXCVAR_GET(crimson_native_cloud_shadows));
+    d.pbr_ibl_quality = uint8_t(REXCVAR_GET(crimson_native_pbr_ibl_quality));
+    d.foliage_quality = uint8_t(REXCVAR_GET(crimson_native_foliage_quality));
+    d.bloom_grading_mode = uint8_t(REXCVAR_GET(crimson_native_bloom_grading));
+    d.headlight_shadows = uint8_t(REXCVAR_GET(crimson_native_headlight_shadows));
+    d.water_quality = uint8_t(REXCVAR_GET(crimson_native_water_quality));
+    d.wetness_override = -1.0f;
     if (IsParityStrictRetailEnabled()) {
       ApplyStrictRetailGraphics(d);
     }
     return d;
+  }
+
+  static uint64_t HashAbi30ExtraFields(const ShiftNativeGraphicsDesc& d) noexcept {
+    uint64_t h = 14695981039346656037ull;
+    const uint8_t fields[] = {
+        d.vrs, d.hdr_aa_mode, d.rt_mode, d.rt_bounces, d.rt_spp, d.rt_denoise,
+        d.ssao, d.ssr, d.volumetric_fog, d.tonemapper, d.weather_quality,
+        d.weather_preset, d.atmosphere_quality, d.cloud_shadows, d.pbr_ibl_quality,
+        d.foliage_quality, d.bloom_grading_mode, d.headlight_shadows, d.water_quality};
+    for (uint8_t b : fields) {
+      h ^= uint64_t(b);
+      h *= 1099511628211ull;
+    }
+    return h;
   }
 
   void OnDeviceReady(const rex::system::NativeVulkanDeviceInfo& info) {
@@ -1832,6 +1987,7 @@ class BridgeImpl {
         init_key.shadow_cascades = gfx.shadow_cascades;
         init_key.anisotropy = gfx.anisotropy;
         init_key.strict_retail = IsParityStrictRetailEnabled();
+        init_key.abi30_extra_hash = HashAbi30ExtraFields(gfx);
         preset_debounce_.Reset(init_key);
       }
       if (api_.prewarm_ex) {
@@ -2147,10 +2303,35 @@ class BridgeImpl {
     payload.ui4_owns_hud = ui4_owns_hud;
     payload.ui4_lockstep_exact = ui4_lockstep;
     payload.is_fmv = fmv_now;
+    payload.want_motion = ShouldRequestNativeMotionVectors(req.want_motion_vectors,
+                                                           allow_2d_ui4_only, fmv_now,
+                                                           compare_mode);
     payload.ui4_frame_seq = req.frame_sequence;
     payload.compare_mode = compare_mode;
     payload.jitter_x = req.jitter_x;
     payload.jitter_y = req.jitter_y;
+    crimson::head_tracking::Update();
+    if (compare_mode == 0u && !allow_2d_ui4_only && !fmv_now && payload.snap.has_guest_vp) {
+      const bool loading_now = crimson::guest_native::IsLoadingScreenActive();
+      const bool hor_plus_on = REXCVAR_GET(crimson_shift_hor_plus) && !loading_now;
+      const double target_aspect =
+          (render_h > 0u) ? (double(render_w) / double(render_h)) : (16.0 / 9.0);
+      const bool non_16_9 = hor_plus_on && std::fabs(target_aspect - (16.0 / 9.0)) > 0.02;
+      const bool ht_active = (payload.snap.camera_mode == 1u) && REXCVAR_GET(head_tracking);
+      if (non_16_9 || ht_active) {
+        const float eff_fov_y = non_16_9
+            ? crimson::guest_native::ComputeHorPlusFovY(payload.snap.fov_y, render_w, render_h,
+                                                        true, false)
+            : 0.0f;
+        const crimson::head_tracking::Pose ht_pose = crimson::head_tracking::Current();
+        const bool neg_z = REXCVAR_GET(crimson_native_negate_world_z);
+        (void)BuildVulkanVpFromGuestView(
+            payload.snap.guest_view, payload.snap.guest_proj, neg_z, payload.snap.view_proj_d,
+            payload.snap.eye_d, payload.snap.fov_y, payload.snap.near_plane,
+            payload.snap.far_plane, payload.snap.proj00, payload.snap.proj11, eff_fov_y,
+            non_16_9 ? target_aspect : 0.0, ht_active ? &ht_pose : nullptr);
+      }
+    }
     const double dx = snap.eye_d[0] - prev_eye_d_[0];
     const double dy = snap.eye_d[1] - prev_eye_d_[1];
     const double dz = snap.eye_d[2] - prev_eye_d_[2];
@@ -2176,14 +2357,24 @@ class BridgeImpl {
     out.display_height = display_h;
     out.pre_scaled_render = pre_scaled;
     out.adapted_luminance = last_adapted_lum_.load(std::memory_order_relaxed);
-    out.near_plane = snap.near_plane;
-    out.far_plane = snap.far_plane;
-    out.fov_y = snap.fov_y;
+    out.near_plane = payload.snap.near_plane;
+    out.far_plane = payload.snap.far_plane;
+    out.fov_y = payload.snap.fov_y;
     out.jitter_x = req.jitter_x;
     out.jitter_y = req.jitter_y;
     out.cut = payload.camera_cut;
     out.compare_mode = compare_mode;
     out.compare_split = float(REXCVAR_GET(crimson_native_renderer_compare_split));
+    out.suppress_swap_post_aa = req.want_motion_vectors;
+    const uint64_t dv = last_depth_view_.load(std::memory_order_acquire);
+    const uint64_t mv = last_motion_view_.load(std::memory_order_acquire);
+    const uint32_t dw = last_depth_w_.load(std::memory_order_acquire);
+    const uint32_t dh = last_depth_h_.load(std::memory_order_acquire);
+    if (ShouldExportNativeMotionViews(compare_mode, req.want_motion_vectors, render_w, render_h,
+                                      dw, dh, dv, mv)) {
+      out.depth_view = dv;
+      out.motion_view = mv;
+    }
     out.skip_hud_composite = ComputeSkipHudComposite(
         compare_mode, debug_overlay_visible_.load(std::memory_order_relaxed), draw_native_hud,
         separate_hud_overlay, ui4_owns_hud || allow_2d_ui4_only || fmv_now);
@@ -2248,6 +2439,7 @@ class BridgeImpl {
       desired.shadow_cascades = gfx.shadow_cascades;
       desired.anisotropy = gfx.anisotropy;
       desired.strict_retail = IsParityStrictRetailEnabled();
+      desired.abi30_extra_hash = HashAbi30ExtraFields(gfx);
       if (preset_debounce_.PollShouldApply(desired, SteadyNowNs())) {
         char gerr[256]{};
         if (api_.set_graphics(ctx_, &gfx, gerr, sizeof(gerr)) == 0) {
@@ -2355,8 +2547,11 @@ class BridgeImpl {
                                            : SHIFT_GAMEPLAY_PHASE_RACING;
     fd.is_rewinding = p.snap.is_rewinding ? 1u : 0u;
     fd.race_started = p.snap.race_started ? 1u : 0u;
+    fd.want_motion_vectors = p.want_motion ? 1u : 0u;
     fd.frame_flags = p.snap.frame_flags;
     if (p.camera_cut) fd.post_fx_flags |= SHIFT_POST_FX_CAMERA_CUT;
+    const bool hide_race_hud = crimson::hud::IsHidden() && !p.allow_2d_ui4_only &&
+                               p.compare_mode == 0u && !p.snap.is_paused && !p.snap.is_showroom;
 
     if (p.snap.auth_lighting.valid) {
       fd.auth_lighting = &p.snap.auth_lighting;
@@ -2419,14 +2614,14 @@ class BridgeImpl {
     hud_copy.blips = p.snap.hud_blips.empty() ? nullptr : p.snap.hud_blips.data();
     fd.hud_only_diff_mode = ResolveHudOnlyDiffMode(p.compare_mode, p.separate_hud_overlay,
                                                    p.allow_2d_ui4_only, p.ui4_owns_hud);
-    if (p.draw_native_hud && hud_copy.enabled != 0u) {
+    if (p.draw_native_hud && !hide_race_hud && hud_copy.enabled != 0u) {
       fd.hud = &hud_copy;
       fd.circuit_hud_ext = &p.snap.circuit_hud_ext;
     }
 
     // Wave P4: Submit guest-authoritative Anark UI4 command stream (main UI4 + DigitalGauge RTT)
     // latched to the exact VdSwap source-frame ordinal before shift_render_record_frame.
-    if (api_.submit_ui4_stream) {
+    if (api_.submit_ui4_stream && !hide_race_hud) {
       ShiftUi4FixedFuncCommandStream ui4_copy{};
       std::vector<uint8_t> ui4_bytes_copy;
       const uint64_t max_empty_carry =
@@ -2458,6 +2653,17 @@ class BridgeImpl {
     if (api_.record_frame(ctx_, &fd, &td, &info, err, sizeof(err)) != 0) {
       REXLOG_WARN("ForzaTech FM4 record_frame failed: {}", err);
     } else {
+      if (info.depth_view != 0u && info.motion_view != 0u) {
+        last_depth_w_.store(info.depth_width ? info.depth_width : p.target.width,
+                            std::memory_order_release);
+        last_depth_h_.store(info.depth_height ? info.depth_height : p.target.height,
+                            std::memory_order_release);
+        last_depth_view_.store(info.depth_view, std::memory_order_release);
+        last_motion_view_.store(info.motion_view, std::memory_order_release);
+      } else {
+        last_depth_view_.store(0u, std::memory_order_relaxed);
+        last_motion_view_.store(0u, std::memory_order_relaxed);
+      }
       if (info.adapted_luminance > 0.0f) {
         last_adapted_lum_.store(info.adapted_luminance, std::memory_order_relaxed);
       }
@@ -2734,6 +2940,10 @@ class BridgeImpl {
   bool has_prev_eye_ = false;
   bool prev_showroom_ = false;
   std::atomic<float> last_adapted_lum_{0.0f};
+  std::atomic<uint64_t> last_depth_view_{0u};
+  std::atomic<uint64_t> last_motion_view_{0u};
+  std::atomic<uint32_t> last_depth_w_{0u};
+  std::atomic<uint32_t> last_depth_h_{0u};
 
   std::mutex dual_cap_mutex_;
   std::condition_variable dual_cap_cv_;
@@ -2760,6 +2970,45 @@ class BridgeImpl {
   Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream> ui4_stream_latch_{};
   std::atomic<bool> fmv_active_{false};
   std::atomic<bool> fmv_finished_{false};
+
+ public:
+  void TriggerCollisionVfx(const double pos[3], const float normal[3], const float vel[3],
+                           float rel_speed_mps, bool should_spark, bool glass_shatter) {
+    std::lock_guard cl(ctx_mutex_);
+    if (ctx_ && api_.trigger_collision_vfx && pos && normal && vel) {
+      api_.trigger_collision_vfx(ctx_, pos, normal, vel, rel_speed_mps, should_spark ? 1u : 0u,
+                                 glass_shatter ? 1u : 0u);
+    }
+  }
+  void TriggerCollisionVfxEx(const double pos[3], const float normal[3], const float vel[3],
+                             float rel_speed_mps, int32_t surface_index, bool is_scrape,
+                             bool glass_shatter) {
+    std::lock_guard cl(ctx_mutex_);
+    if (ctx_ && api_.trigger_collision_vfx_ex && pos && normal && vel) {
+      api_.trigger_collision_vfx_ex(ctx_, pos, normal, vel, rel_speed_mps, surface_index,
+                                    is_scrape ? 1u : 0u, glass_shatter ? 1u : 0u);
+    }
+  }
+  void TriggerWorldVfx(uint32_t kind, const double pos[3], const float dir[3], float intensity) {
+    std::lock_guard cl(ctx_mutex_);
+    if (ctx_ && api_.trigger_world_vfx && pos && dir) {
+      api_.trigger_world_vfx(ctx_, kind, pos, dir, intensity);
+    }
+  }
+  void TrimCaches() {
+    std::lock_guard cl(ctx_mutex_);
+    if (ctx_ && api_.trim_caches) {
+      api_.trim_caches(ctx_);
+    }
+  }
+  void ResetAutoExposure() {
+    std::lock_guard cl(ctx_mutex_);
+    if (ctx_ && api_.reset_auto_exposure) {
+      api_.reset_auto_exposure(ctx_);
+    }
+  }
+
+ private:
 
   std::mutex parity_snap_mutex_;
   SceneSnapshot last_parity_snap_{};
@@ -3244,23 +3493,33 @@ bool ShouldHoldLoadingScreenForPriming() { return false; }
 void RegisterLoadingScreenDeadline(uint32_t renderer_guest_addr) { (void)renderer_guest_addr; }
 void TriggerCollisionVfx(const double pos[3], const float normal[3], const float vel[3],
                          float rel_speed_mps, bool should_spark, bool glass_shatter) {
-  (void)pos;
-  (void)normal;
-  (void)vel;
-  (void)rel_speed_mps;
-  (void)should_spark;
-  (void)glass_shatter;
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.TriggerCollisionVfx(pos, normal, vel, rel_speed_mps, should_spark, glass_shatter);
+#else
+  (void)pos; (void)normal; (void)vel; (void)rel_speed_mps; (void)should_spark; (void)glass_shatter;
+#endif
 }
 void TriggerCollisionVfxEx(const double pos[3], const float normal[3], const float vel[3],
                            float rel_speed_mps, int32_t surface_index, bool is_scrape,
                            bool glass_shatter) {
-  (void)pos;
-  (void)normal;
-  (void)vel;
-  (void)rel_speed_mps;
-  (void)surface_index;
-  (void)is_scrape;
-  (void)glass_shatter;
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.TriggerCollisionVfxEx(pos, normal, vel, rel_speed_mps, surface_index, is_scrape,
+                                 glass_shatter);
+#else
+  (void)pos; (void)normal; (void)vel; (void)rel_speed_mps; (void)surface_index; (void)is_scrape; (void)glass_shatter;
+#endif
+}
+void TriggerWorldVfx(uint32_t kind, const double pos[3], const float dir[3], float intensity) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.TriggerWorldVfx(kind, pos, dir, intensity);
+#else
+  (void)kind; (void)pos; (void)dir; (void)intensity;
+#endif
+}
+void TrimRenderCaches() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.TrimCaches();
+#endif
 }
 bool SetCarLiveryBlocks(uint64_t stable_id, const uint8_t* data, size_t data_bytes, uint32_t width,
                         uint32_t height, uint32_t format) {
@@ -3302,7 +3561,11 @@ void SetCarDamageEx(uint64_t stable_id, float body_dirt, float tyre_dirt, float 
   (void)glass_broken_mask;
   (void)glass_damage;
 }
-void ResetAutoExposure() {}
+void ResetAutoExposure() {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
+  g_bridge.ResetAutoExposure();
+#endif
+}
 void PublishGuestRaceStats(const GuestRaceStatsSnapshot& stats) { (void)stats; }
 void PublishGuestProfileSettings(const GuestProfileHudSettings& settings) { (void)settings; }
 

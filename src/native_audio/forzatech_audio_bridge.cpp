@@ -45,6 +45,40 @@ REXCVAR_DEFINE_BOOL(crimson_native_audio, true, "Crimson Native Audio",
 REXCVAR_DEFINE_STRING(crimson_native_audio_dll, "", "Crimson Native Audio",
                       "Override path to shift_forzatech_audio shared library")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_DOUBLE(crimson_audio_master_gain, 1.0, "Crimson Native Audio",
+                      "Master audio volume gain (0.0 to 1.0)")
+    .range(0.0, 1.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(crimson_audio_mute, false, "Crimson Native Audio",
+                    "Mute all native audio output")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(crimson_audio_engine_gain, 1.0, "Crimson Native Audio",
+                      "Player engine bus volume gain (0.0 to 1.5)")
+    .range(0.0, 1.5)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(crimson_audio_opponents_gain, 1.0, "Crimson Native Audio",
+                      "Opponent cars bus volume gain (0.0 to 1.5)")
+    .range(0.0, 1.5)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(crimson_audio_tyres_gain, 1.0, "Crimson Native Audio",
+                      "Tyre scrub/squeal bus volume gain (0.0 to 1.5)")
+    .range(0.0, 1.5)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(crimson_audio_wind_gain, 1.0, "Crimson Native Audio",
+                      "Wind & aero bus volume gain (0.0 to 1.5)")
+    .range(0.0, 1.5)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(crimson_audio_ambience_gain, 1.0, "Crimson Native Audio",
+                      "Track & crowd ambience bus volume gain (0.0 to 1.5)")
+    .range(0.0, 1.5)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(crimson_audio_music_gain, 1.0, "Crimson Native Audio",
+                      "Soundtrack / menu music bus volume gain (0.0 to 1.5)")
+    .range(0.0, 1.5)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(crimson_audio_full_dynamic_range, true, "Crimson Native Audio",
+                    "Enable full dynamic range mastering (off = compressed late-night mix)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 namespace crimson::native_audio::forzatech_audio_bridge {
 namespace {
@@ -78,6 +112,13 @@ struct AudioApi {
   using SetSessionRecFn = void (*)(ShiftAudioContext*, uint8_t);
   using CopyRecentPcmFn = uint32_t (*)(ShiftAudioContext*, float*, uint32_t, uint32_t*);
   using DrainMissingFn = uint32_t (*)(ShiftAudioContext*, ShiftAudioMissingEvent*, uint32_t);
+  using SyncAuthMixFn = void (*)(ShiftAudioContext*, const ShiftAudioAuthMixDesc*);
+  using SyncDynSnapsFn = void (*)(ShiftAudioContext*, const int32_t[9]);
+  using SetMasterGainFn = void (*)(ShiftAudioContext*, float);
+  using SetBusGainsFn = void (*)(ShiftAudioContext*, float, float, float, float, float, float);
+  using SetFullDynRangeFn = void (*)(ShiftAudioContext*, uint8_t);
+  using SetRaceAudioStateFn = void (*)(ShiftAudioContext*, int32_t, int32_t, int32_t, double);
+  using TriggerUiFn = void (*)(ShiftAudioContext*, uint32_t);
 
   CreateFn create = nullptr;
   DestroyFn destroy = nullptr;
@@ -101,6 +142,13 @@ struct AudioApi {
   SetSessionRecFn set_session_recording = nullptr;
   CopyRecentPcmFn copy_recent_pcm = nullptr;
   DrainMissingFn drain_missing_events = nullptr;
+  SyncAuthMixFn sync_auth_mix = nullptr;
+  SyncDynSnapsFn sync_dynamics_snapshots = nullptr;
+  SetMasterGainFn set_master_gain = nullptr;
+  SetBusGainsFn set_bus_gains = nullptr;
+  SetFullDynRangeFn set_full_dynamic_range = nullptr;
+  SetRaceAudioStateFn set_race_audio_state = nullptr;
+  TriggerUiFn trigger_ui = nullptr;
 };
 
 struct AudioBridgeState {
@@ -204,6 +252,20 @@ bool LoadAudioApi(const std::filesystem::path& path) {
       reinterpret_cast<AudioApi::CopyRecentPcmFn>(sym("shift_audio_copy_recent_pcm"));
   g_audio.api.drain_missing_events =
       reinterpret_cast<AudioApi::DrainMissingFn>(sym("shift_audio_drain_missing_events"));
+  g_audio.api.sync_auth_mix =
+      reinterpret_cast<AudioApi::SyncAuthMixFn>(sym("shift_audio_sync_auth_mix"));
+  g_audio.api.sync_dynamics_snapshots =
+      reinterpret_cast<AudioApi::SyncDynSnapsFn>(sym("shift_audio_sync_dynamics_snapshots"));
+  g_audio.api.set_master_gain =
+      reinterpret_cast<AudioApi::SetMasterGainFn>(sym("shift_audio_set_master_gain"));
+  g_audio.api.set_bus_gains =
+      reinterpret_cast<AudioApi::SetBusGainsFn>(sym("shift_audio_set_bus_gains"));
+  g_audio.api.set_full_dynamic_range =
+      reinterpret_cast<AudioApi::SetFullDynRangeFn>(sym("shift_audio_set_full_dynamic_range"));
+  g_audio.api.set_race_audio_state =
+      reinterpret_cast<AudioApi::SetRaceAudioStateFn>(sym("shift_audio_set_race_audio_state"));
+  g_audio.api.trigger_ui =
+      reinterpret_cast<AudioApi::TriggerUiFn>(sym("shift_audio_trigger_ui"));
   return g_audio.api.create && g_audio.api.destroy && g_audio.api.mount_and_open &&
          g_audio.api.render_stereo;
 #else
@@ -539,6 +601,42 @@ void UpdateFromGuestScene(const DrivingAudioInput& input) {
                                    input.pre_event ? 1.0f : 0.0f, input.is_cockpit ? 1.0f : 0.0f,
                                    input.in_race ? 0.65f : 0.25f);
   }
+  if (input.has_dyn_snapshots && g_audio.api.sync_dynamics_snapshots) {
+    g_audio.api.sync_dynamics_snapshots(g_audio.ctx, input.dyn_snapshots);
+  }
+  if (g_audio.api.sync_auth_mix) {
+    ShiftAudioAuthMixDesc mix{};
+    mix.valid = 1u;
+    mix.category_count = 0u;
+    mix.group_count = input.has_dyn_snapshots ? 9u : 0u;
+    mix.car_dsp_mode = input.is_rewinding ? 1u : (input.pre_event ? 2u : (input.is_cockpit ? 3u : 0u));
+    if (input.has_dyn_snapshots) {
+      for (int i = 0; i < 9; ++i) mix.group_snapshot_ids[i] = input.dyn_snapshots[i];
+    }
+    g_audio.api.sync_auth_mix(g_audio.ctx, &mix);
+  }
+  if (g_audio.api.set_master_gain) {
+    const float mg = REXCVAR_GET(crimson_audio_mute)
+                         ? 0.0f
+                         : float(std::clamp(REXCVAR_GET(crimson_audio_master_gain), 0.0, 1.0));
+    g_audio.api.set_master_gain(g_audio.ctx, mg);
+  }
+  if (g_audio.api.set_bus_gains) {
+    g_audio.api.set_bus_gains(g_audio.ctx, float(REXCVAR_GET(crimson_audio_engine_gain)),
+                              float(REXCVAR_GET(crimson_audio_opponents_gain)),
+                              float(REXCVAR_GET(crimson_audio_tyres_gain)),
+                              float(REXCVAR_GET(crimson_audio_wind_gain)),
+                              float(REXCVAR_GET(crimson_audio_ambience_gain)),
+                              float(REXCVAR_GET(crimson_audio_music_gain)));
+  }
+  if (g_audio.api.set_full_dynamic_range) {
+    g_audio.api.set_full_dynamic_range(
+        g_audio.ctx, REXCVAR_GET(crimson_audio_full_dynamic_range) ? 1u : 0u);
+  }
+  if (g_audio.api.set_race_audio_state) {
+    const int32_t mode = input.in_race ? (input.pre_event ? 1 : 2) : 0;
+    g_audio.api.set_race_audio_state(g_audio.ctx, mode, 0, input.in_race ? 1 : 0, 0.0);
+  }
 #else
   (void)input;
 #endif
@@ -753,6 +851,94 @@ uint32_t CopyRecentNativePcm(float* out_interleaved_lr, uint32_t max_frames,
   (void)max_frames;
   return 0u;
 #endif
+}
+
+void SetMasterGain(float gain) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.set_master_gain) {
+    g_audio.api.set_master_gain(g_audio.ctx, std::clamp(gain, 0.0f, 1.0f));
+  }
+#else
+  (void)gain;
+#endif
+}
+
+void SetBusGains(float engine, float opponents, float tyres, float wind, float ambience,
+                 float music) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.set_bus_gains) {
+    g_audio.api.set_bus_gains(g_audio.ctx, engine, opponents, tyres, wind, ambience, music);
+  }
+#else
+  (void)engine; (void)opponents; (void)tyres; (void)wind; (void)ambience; (void)music;
+#endif
+}
+
+void SetFullDynamicRange(bool on) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.set_full_dynamic_range) {
+    g_audio.api.set_full_dynamic_range(g_audio.ctx, on ? 1u : 0u);
+  }
+#else
+  (void)on;
+#endif
+}
+
+void SetRaceAudioState(int32_t race_mode, int32_t countdown_stage, int32_t race_kind,
+                       double sequence_s) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.set_race_audio_state) {
+    g_audio.api.set_race_audio_state(g_audio.ctx, race_mode, countdown_stage, race_kind, sequence_s);
+  }
+#else
+  (void)race_mode; (void)countdown_stage; (void)race_kind; (void)sequence_s;
+#endif
+}
+
+void TriggerUiCue(uint32_t cue) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.trigger_ui) {
+    g_audio.api.trigger_ui(g_audio.ctx, cue);
+  }
+#else
+  (void)cue;
+#endif
+}
+
+void SyncDynamicsSnapshots(const int32_t group_snapshot_ids[9]) {
+#if defined(CRIMSON_SHIFT_HAS_FORZATECH_AUDIO) && CRIMSON_SHIFT_HAS_FORZATECH_AUDIO
+  if (!group_snapshot_ids || !g_audio.ready.load(std::memory_order_acquire)) return;
+  std::lock_guard lock(g_audio.mutex);
+  if (g_audio.ctx && g_audio.api.sync_dynamics_snapshots) {
+    g_audio.api.sync_dynamics_snapshots(g_audio.ctx, group_snapshot_ids);
+  }
+#else
+  (void)group_snapshot_ids;
+#endif
+}
+
+void ApplyHostAudioSettings() {
+  const float master = REXCVAR_GET(crimson_audio_mute)
+                           ? 0.0f
+                           : float(std::clamp(REXCVAR_GET(crimson_audio_master_gain), 0.0, 1.0));
+  SetMasterGain(master);
+  SetBusGains(float(REXCVAR_GET(crimson_audio_engine_gain)),
+              float(REXCVAR_GET(crimson_audio_opponents_gain)),
+              float(REXCVAR_GET(crimson_audio_tyres_gain)),
+              float(REXCVAR_GET(crimson_audio_wind_gain)),
+              float(REXCVAR_GET(crimson_audio_ambience_gain)),
+              float(REXCVAR_GET(crimson_audio_music_gain)));
+  SetFullDynamicRange(REXCVAR_GET(crimson_audio_full_dynamic_range));
 }
 
 }  // namespace crimson::native_audio::forzatech_audio_bridge

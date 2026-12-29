@@ -107,4 +107,24 @@ inline bool ShouldCloseNativeFmv(bool native_finished, bool valid_3d_active,
   return false;
 }
 
+// Pure temporal upscaler / MVFG motion-vector eligibility policy (Wave P5):
+// Enables ShiftFrameDesc::want_motion_vectors and exports ShiftRenderFrameOutput
+// depth_view + motion_view to ShiftGlue's presenter ONLY when:
+//   - presenter requested motion vectors (DLSS, FSR 2/3/4, XeSS, SGSR2, TAA, MVFG),
+//   - we are in normal full-screen native mode (compare_mode == 0),
+//   - not rendering a 2D-only UI4 / FMV pass, and
+//   - stored depth/motion dimensions exactly match render_w x render_h.
+inline bool ShouldRequestNativeMotionVectors(bool req_want_motion_vectors, bool allow_2d_ui4_only,
+                                             bool fmv_now, uint32_t compare_mode) {
+  return req_want_motion_vectors && !allow_2d_ui4_only && !fmv_now && compare_mode == 0u;
+}
+
+inline bool ShouldExportNativeMotionViews(uint32_t compare_mode, bool req_want_motion_vectors,
+                                          uint32_t render_w, uint32_t render_h,
+                                          uint32_t depth_w, uint32_t depth_h,
+                                          uint64_t depth_view, uint64_t motion_view) {
+  return compare_mode == 0u && req_want_motion_vectors && render_w > 0u && render_h > 0u &&
+         depth_w == render_w && depth_h == render_h && depth_view != 0u && motion_view != 0u;
+}
+
 }  // namespace crimson::native_renderer::forzatech_bridge

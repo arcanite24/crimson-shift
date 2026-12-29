@@ -207,3 +207,20 @@ digital_gauge_vtbl = { address = "0x82006664", confidence = "confirmed", source 
 wmv_movie_vtbl = { address = "0x82159DBC", confidence = "confirmed", source = "default_tu4.bin (CWMVMovie vtable; [1]=0x8298F8E8 Open, [3]=0x82988B10 Stop, [7]=0x8298FB40 RenderFrame; +16 path, +60 frames, +68 YVU planes)" }
 livery_readback = { address = "0x82843648", confidence = "confirmed", source = "default_tu4.bin (CLiveryRenderManager readback calling LockRect 0x826E4C00)" }
 car_thumbnail_render = { address = "0x823D32C0", confidence = "confirmed", source = "default_tu4.bin (CCarThumbnailManager thumbnail render path)" }
+
+# Wave P5: Boot Intro/Splash/Loading-Min Skip, Cockpit Camera Head-Tracking & 360 Hz Wheel/FFB (verified TU4)
+[symbols.qol_p5]
+intro_fmv_launcher = { address = "0x826D51A0", confidence = "confirmed", source = "generated TU4 PPC (opening FMV sequence T10_MS_Combined.wmv / Dolby_Corona_Intro.wmv)" }
+forza_intro_fmv = { address = "0x826D6F58", confidence = "confirmed", source = "generated TU4 PPC (forza_intro.wmv boot launcher)" }
+splash_vtbl = { address = "0x82046AD4", confidence = "confirmed", source = "default_tu4.bin (CSplash vtable; [2]=0x82601050 Update, +560 pre_splash_state, +472 stopwatch)" }
+splash_update = { address = "0x82601050", confidence = "confirmed", source = "generated TU4 PPC (CSplash::Update; 0.5s legal/copyright pre-splash 120_P_PRE_SPLASH timer -> sub_825E62C0 + sub_825F9480)" }
+loading_vtbl = { address = "0x820274D4", confidence = "confirmed", source = "default_tu4.bin (CLoading vtable; [2]=0x8258EB10 Update)" }
+loading_dynamic_vtbl = { address = "0x8202E9C4", confidence = "confirmed", source = "default_tu4.bin (CLoadingDynamic vtable; [2]=0x8258EEA0 Update, +404 start_ms, +408 min_duration_ms, +416 active)" }
+loading_dynamic_update = { address = "0x8258EEA0", confidence = "confirmed", source = "generated TU4 PPC (CLoadingDynamic::Update; clears +408 min_duration_ms to skip console minimum wait)" }
+cam_cockpit_vtbl = { address = "0x820581AC", confidence = "confirmed", source = "default_tu4.bin (CCamCockpit vtable; [1]=0x8268E280 Update)" }
+cam_cockpit_update = { address = "0x8268E280", confidence = "confirmed", source = "generated TU4 PPC (CCamCockpit::Update)" }
+wheel_upload_forces = { address = "0x828D39E0", confidence = "confirmed", source = "generated TU4 PPC (UploadForcesToWheel 360 Hz FFB torque upload)" }
+wheel_ffb_setup = { address = "0x828D2D30", confidence = "confirmed", source = "generated TU4 PPC (Wheel FFB device setup)" }
+wheel_ffb_init = { address = "0x828CE0C8", confidence = "confirmed", source = "generated TU4 PPC (Wheel FFB actuator init)" }
+steering_wheel_filter_vtbl = { address = "0x8205A030", confidence = "confirmed", source = "default_tu4.bin (CSteeringWheelFilter vtable; [8]=0x826D0C00 Update bypassed in direct-drive raw mode)" }
+raw_steering_input = { address = "0x82CAFBE0", confidence = "confirmed", source = "generated TU4 PPC (linear raw steering and pedal read path)" }

@@ -39,6 +39,7 @@
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
+#include "guest_native/loading_screen.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "native_renderer/ui4_bridge/ui4_livery_baker.h"
 #include "native_renderer/ui4_bridge/ui4_passive_hooks.h"
@@ -130,6 +131,19 @@ inline const uint8_t* SafeGuestDataPtr(uint8_t* base, uint32_t addr,
   if (addr == 0u || byte_count == 0u) return nullptr;
   return addr < 0x20000000u ? SafePhysPtr(addr, byte_count)
                             : SafeHostPtr(base, addr, byte_count);
+}
+
+inline bool ReadGuestCString(uint8_t* base, uint32_t va, std::string& out,
+                             size_t max_len = 256u) {
+  out.clear();
+  if (va == 0u) return false;
+  for (size_t i = 0; i < max_len; ++i) {
+    const auto* ch = SafeHostPtr(base, va + uint32_t(i), 1u);
+    if (ch == nullptr) return false;
+    if (*ch == 0u) return !out.empty();
+    out.push_back(static_cast<char>(*ch));
+  }
+  return !out.empty();
 }
 
 inline bool ReadGuestMsvcString(uint8_t* base, uint32_t str_va, std::string& out,
@@ -918,10 +932,21 @@ REX_FUNC(sub_824D1EB8) {  // DigitalGaugeTexture render
 // CWMVMovie & CUIMovieRenderer (native WMV9 FMV + UI4 texture capture)
 REX_FUNC(sub_8298F8E8) {  // CWMVMovie::Open
   const uint32_t self_va = ctx.r3.u32;
+  std::string pre_path;
+  if (ctx.r4.u32 != 0u && ReadGuestCString(base, ctx.r4.u32, pre_path, 256u) &&
+      crimson::guest_native::ShouldSkipIntroFmvPath(pre_path.c_str())) {
+    ftb::ObserveMovieOpened(pre_path, true);
+    ctx.r3.u64 = 0u;
+    return;
+  }
   __imp__sub_8298F8E8(ctx, base);
   std::string path;
   if (ReadGuestMsvcString(base, self_va + 16u, path, 256u) && !path.empty()) {
-    ftb::ObserveMovieOpened(path, false);
+    const bool skip = crimson::guest_native::ShouldSkipIntroFmvPath(path.c_str());
+    ftb::ObserveMovieOpened(path, skip);
+    if (skip) {
+      ctx.r3.u64 = 0u;
+    }
   }
 }
 

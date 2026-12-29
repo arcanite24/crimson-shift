@@ -94,6 +94,8 @@ void TriggerCollisionVfx(const double pos[3], const float normal[3], const float
 void TriggerCollisionVfxEx(const double pos[3], const float normal[3], const float vel[3],
                            float rel_speed_mps, int32_t surface_index, bool is_scrape,
                            bool glass_shatter);
+void TriggerWorldVfx(uint32_t kind, const double pos[3], const float dir[3], float intensity);
+void TrimRenderCaches();
 bool SetCarLiveryBlocks(uint64_t stable_id, const uint8_t* data, size_t data_bytes, uint32_t width,
                         uint32_t height, uint32_t format);
 bool SetCarDigitalGaugeRgba(uint64_t stable_id, const uint8_t* rgba, uint32_t width,
