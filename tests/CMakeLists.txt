@@ -36,4 +36,22 @@ if(CRIMSON_SHIFT_HAS_FORZATECH_RENDER)
         "${CRIMSON_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include"
     )
     add_test(NAME fm4_world_oids_tests COMMAND fm4_world_oids_tests)
+
+    add_executable(fm4_car_m4_tests
+        fm4_car_m4_tests.cpp
+    )
+    target_include_directories(fm4_car_m4_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/src"
+        "${CRIMSON_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include"
+    )
+    add_test(NAME fm4_car_m4_tests COMMAND fm4_car_m4_tests)
+
+    add_executable(fm4_vfx_m5_tests
+        fm4_vfx_m5_tests.cpp
+    )
+    target_include_directories(fm4_vfx_m5_tests PRIVATE
+        "${CMAKE_SOURCE_DIR}/src"
+        "${CRIMSON_SHIFT_FORZATECH_RENDER_SOURCE_DIR}/libs/forzatech_render/include"
+    )
+    add_test(NAME fm4_vfx_m5_tests COMMAND fm4_vfx_m5_tests)
 endif()

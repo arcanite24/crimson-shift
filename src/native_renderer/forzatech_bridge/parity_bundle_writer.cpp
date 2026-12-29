@@ -507,7 +507,7 @@ bool WriteGuestParityBundleFiles(const std::filesystem::path& bundle_dir,
 
   std::string meta;
   meta.reserve(1024u);
-  meta += "{\n  \"schema_version\": 1,\n  \"title\": \"fm3\",\n  \"bundle_label\": ";
+  meta += "{\n  \"schema_version\": 1,\n  \"title\": \"fm4\",\n  \"bundle_label\": ";
   AppendEscapedJsonString(meta, label.c_str());
   std::snprintf(b, sizeof(b),
                 ",\n  \"frame_seq\": %llu,\n  \"strict_retail_requested\": %s,\n"

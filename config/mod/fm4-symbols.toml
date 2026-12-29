@@ -96,3 +96,49 @@ smash_game_coll_obj_ctor = { address = "0x824258C8", confidence = "confirmed", s
 raceline_render_data_singleton = { address = "0x82DC6610", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 raceline_render_data_ctor = { address = "0x8244DD10", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
 raceline_render_submit = { address = "0x822F19A0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC" }
+
+# Verified Wave 3 Step 0 + M4 (Cars, 12/16-Car Grids, Liveries, Gauges, Autovista SLOD, Mirror) TU v4 symbols
+mem_heap_set_pool_fallback = { address = "0x82AA9C50", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (Step 0 pool 32 -> 34)" }
+race_manager_singleton = { address = "0x82DC3830", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (+4 -> +4 CRaceSession)" }
+car_vtbl = { address = "0x8200DCF4", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CCar)" }
+car_dynamics_vtbl = { address = "0x820D0B5C", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (ICarDynamics, +2400 from CPhysicsBody)" }
+car_pres_unified_vtbl = { address = "0x821578BC", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CCarPresentation_Unified)" }
+car_pres_refcounted_vtbl = { address = "0x82007B6C", confidence = "confirmed", source = "default_tu4.bin vtable scan (TRefCounted<CCarPresentation_Unified>)" }
+car_pres_showroom_vtbl = { address = "0x82280204", confidence = "confirmed", source = "default_tu4.bin vtable scan (Homespace/Autovista CCarPresentation)" }
+car_pres_load_model = { address = "0x82957C00", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (vtbl slot 5)" }
+car_pres_set_transform = { address = "0x8294EA58", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (vtbl slot 17)" }
+car_pres_set_part_transform = { address = "0x8294EE10", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (vtbl slot 10, Autovista SLOD bones)" }
+car_pres_set_matrix_zreflect = { address = "0x822E4DC8", confidence = "confirmed", source = "generated TU4 PPC (pres+4496 diag(1,1,-1,1) premultiply)" }
+car_pres_dtor = { address = "0x8295B460", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (vtbl slot 0)" }
+car_livery_blit_section = { address = "0x828463E0", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CCarLivery::BlitSectionToLivery)" }
+
+# Verified Wave 3 M5 (Particles, Crowds, Animated Models, Skidmarks) TU v4 symbols
+skidmarks_singleton = { address = "0x82DC6630", confidence = "confirmed", source = "fm4.gpr + generated TU4 PPC (CSkidMarks, vtbl 0x82001F0C)" }
+skidmarks_vtbl = { address = "0x82001F0C", confidence = "confirmed", source = "generated TU4 PPC (CSkidMarks)" }
+skidmarks_clear = { address = "0x8243A0E0", confidence = "confirmed", source = "generated TU4 PPC (CSkidMarks::Clear)" }
+skidmarks_add_quad = { address = "0x8243A210", confidence = "confirmed", source = "generated TU4 PPC (CSkidMarks::AddQuad)" }
+skidmarks_update_wheel = { address = "0x8243A510", confidence = "confirmed", source = "generated TU4 PPC (CSkidMarks::UpdateWheel)" }
+particle_pres_unified_vtbl = { address = "0x82157E04", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (CParticlePresentation_Unified)" }
+particle_pres_refcounted_vtbl = { address = "0x820032CC", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (TRefCounted<CParticlePresentation_Unified>)" }
+particle_pres_update = { address = "0x822A61F0", confidence = "confirmed", source = "generated TU4 PPC (vtbl slot 6 -> CParticleSystemNew::Update)" }
+particle_pres_dtor = { address = "0x8295F508", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (vtbl slot 0)" }
+particle_pres_ref_dtor = { address = "0x8295F660", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (Ref vtbl slot 0)" }
+particle_system_update = { address = "0x82367378", confidence = "confirmed", source = "generated TU4 PPC (CParticleSystemNew::Update, +4 RB-tree)" }
+particle_emitter_update = { address = "0x823562A0", confidence = "confirmed", source = "generated TU4 PPC (CParticleEmitter::Update, 80B SParticleNew ring)" }
+particle_emitter_render = { address = "0x8236A7B0", confidence = "confirmed", source = "generated TU4 PPC (CParticleEmitter::Render)" }
+crowd_pres_unified_vtbl = { address = "0x82157AFC", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (CCrowdPresentation_Unified)" }
+crowd_pres_refcounted_vtbl = { address = "0x82157C74", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (TRefCounted<CCrowdPresentation_Unified>)" }
+crowd_pres_load = { address = "0x8295C738", confidence = "confirmed", source = "generated TU4 PPC (vtbl slot 5)" }
+crowd_pres_render = { address = "0x8295AE78", confidence = "confirmed", source = "generated TU4 PPC (vtbl slot 8)" }
+crowd_pres_build_instances = { address = "0x8295A008", confidence = "confirmed", source = "generated TU4 PPC (fneg Z + cluster/spectator unpack)" }
+crowd_unpack_pos_f16 = { address = "0x82875EB0", confidence = "confirmed", source = "generated TU4 PPC (cluster +24..+32 + spec fp16 +8..+12)" }
+crowd_unpack_yaw_f16 = { address = "0x82875F68", confidence = "confirmed", source = "generated TU4 PPC (spec fp16 +14 yaw)" }
+crowd_pres_dtor = { address = "0x8295BBB8", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (vtbl slot 0)" }
+crowd_pres_ref_dtor = { address = "0x8295CBB8", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (Ref vtbl slot 0)" }
+anim_model_pres_unified_vtbl = { address = "0x820046E4", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (CAnimatedModelPresentation_Unified)" }
+anim_model_pres_refcounted_vtbl = { address = "0x82157C34", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (TRefCounted<CAnimatedModelPresentation_Unified>)" }
+anim_model_pres_load = { address = "0x82950918", confidence = "confirmed", source = "generated TU4 PPC (vtbl slot 6)" }
+anim_model_pres_set_matrix = { address = "0x8294E890", confidence = "confirmed", source = "generated TU4 PPC (vtbl slot 7, pres+240)" }
+anim_model_pres_render = { address = "0x82951CA0", confidence = "confirmed", source = "generated TU4 PPC (vtbl slot 13)" }
+anim_model_pres_dtor = { address = "0x8294FC08", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (vtbl slot 0)" }
+anim_model_pres_ref_dtor = { address = "0x8295CA68", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (Ref vtbl slot 0)" }

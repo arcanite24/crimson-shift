@@ -86,7 +86,7 @@ inline constexpr uint32_t kCollObjICollOfs = 4u;              // ICollObj* (sub_
 inline constexpr uint32_t kCollObjTrackObjIdOfs = 44u;        // u32 FPVS 0x1B OID (sub_824671F0)
 inline constexpr uint32_t kCollObjDisturbedOfs = 48u;         // u8 disturbed flag (0 = at rest, !=0 = hit)
 inline constexpr uint32_t kCollObjOriginPosOfs = 64u;         // float4 initial world pos (sub_8246EB28)
-inline constexpr uint32_t kWorldCollMaxObjs = 512u;
+inline constexpr uint32_t kWorldCollMaxObjs = 4096u;
 
 // ICollObj -> CCollObj delta (verified crimson_shift_recomp.8.cpp:75315):
 inline constexpr uint32_t kCollObjDeltaFromIColl = 2400u;
@@ -424,6 +424,8 @@ struct Fm4CollObjSnapshot {
   bool valid = false;
   uint64_t track_gen = 0u;
   uint64_t frame_seq = 0u;
+  uint32_t world_man_count = 0u;
+  uint32_t game_man_count = 0u;
   uint32_t total_coll_objs = 0u;
   uint32_t disturbed_coll_objs = 0u;
   std::vector<uint32_t> disturbed_oids;
@@ -450,6 +452,8 @@ inline bool ExtractFm4WorldCollObjs(uint32_t race_session_addr, ReadU32Fn&& read
 
   bool any_manager_valid = false;
   const float zsf = negate_world_z ? -1.0f : 1.0f;
+  std::vector<uint32_t> seen_objs;
+  seen_objs.reserve(256u);
 
   auto scan_manager = [&](uint32_t man_addr, uint32_t vec_begin_ofs, uint32_t vec_end_ofs,
                           uint32_t slot_base) {
@@ -469,14 +473,18 @@ inline bool ExtractFm4WorldCollObjs(uint32_t race_session_addr, ReadU32Fn&& read
     const uint32_t count = (vec_end - vec_begin) >> 2;
     if (count > kWorldCollMaxObjs) return;
     any_manager_valid = true;
+    if (slot_base == 0u) out.world_man_count = count;
+    else out.game_man_count = count;
 
     for (uint32_t i = 0u; i < count; ++i) {
       uint32_t obj_addr = 0u;
       if (!read_u32(vec_begin + i * 4u, obj_addr) || !obj_addr) continue;
+      if (std::find(seen_objs.begin(), seen_objs.end(), obj_addr) != seen_objs.end()) continue;
 
       uint32_t vtbl = 0u;
       if (!read_u32(obj_addr + 0u, vtbl)) continue;
       if (vtbl != kWorldCollObjVtable && vtbl != kGameCollObjVtable) continue;
+      seen_objs.push_back(obj_addr);
 
       ++out.total_coll_objs;
 

@@ -47,6 +47,8 @@
 
 #include "native_renderer/forzatech_bridge/fm4_auth_lighting.h"
 #include "native_renderer/forzatech_bridge/fm4_bridge_config.h"
+#include "native_renderer/forzatech_bridge/fm4_cars_m4.h"
+#include "native_renderer/forzatech_bridge/fm4_vfx_m5.h"
 #include "native_renderer/forzatech_bridge/fm4_world_oids.h"
 #endif
 
@@ -274,6 +276,15 @@ struct RenderApi {
   decltype(&shift_render_get_debug_stats) get_debug_stats = nullptr;
   decltype(&shift_render_dump_frame_manifest) dump_frame_manifest = nullptr;
   decltype(&shift_render_get_parity_summary) get_parity_summary = nullptr;
+  decltype(&shift_render_has_car_asset) has_car_asset = nullptr;
+  decltype(&shift_render_prewarm_car) prewarm_car = nullptr;
+  decltype(&shift_render_set_car_livery_blocks) set_car_livery_blocks = nullptr;
+  decltype(&shift_render_set_car_livery_rgba) set_car_livery_rgba = nullptr;
+  decltype(&shift_render_clear_car_livery) clear_car_livery = nullptr;
+  decltype(&shift_render_set_car_digital_gauge_blocks) set_car_digital_gauge_blocks = nullptr;
+  decltype(&shift_render_set_car_digital_gauge_rgba) set_car_digital_gauge_rgba = nullptr;
+  decltype(&shift_render_clear_car_digital_gauge) clear_car_digital_gauge = nullptr;
+  decltype(&shift_render_set_car_damage_ex) set_car_damage_ex = nullptr;
 
   bool Load() {
     if (handle) return true;
@@ -332,6 +343,22 @@ struct RenderApi {
         reinterpret_cast<decltype(dump_frame_manifest)>(sym("shift_render_dump_frame_manifest"));
     get_parity_summary =
         reinterpret_cast<decltype(get_parity_summary)>(sym("shift_render_get_parity_summary"));
+    has_car_asset = reinterpret_cast<decltype(has_car_asset)>(sym("shift_render_has_car_asset"));
+    prewarm_car = reinterpret_cast<decltype(prewarm_car)>(sym("shift_render_prewarm_car"));
+    set_car_livery_blocks = reinterpret_cast<decltype(set_car_livery_blocks)>(
+        sym("shift_render_set_car_livery_blocks"));
+    set_car_livery_rgba =
+        reinterpret_cast<decltype(set_car_livery_rgba)>(sym("shift_render_set_car_livery_rgba"));
+    clear_car_livery =
+        reinterpret_cast<decltype(clear_car_livery)>(sym("shift_render_clear_car_livery"));
+    set_car_digital_gauge_blocks = reinterpret_cast<decltype(set_car_digital_gauge_blocks)>(
+        sym("shift_render_set_car_digital_gauge_blocks"));
+    set_car_digital_gauge_rgba = reinterpret_cast<decltype(set_car_digital_gauge_rgba)>(
+        sym("shift_render_set_car_digital_gauge_rgba"));
+    clear_car_digital_gauge = reinterpret_cast<decltype(clear_car_digital_gauge)>(
+        sym("shift_render_clear_car_digital_gauge"));
+    set_car_damage_ex =
+        reinterpret_cast<decltype(set_car_damage_ex)>(sym("shift_render_set_car_damage_ex"));
 
     if (!create || !destroy || !mount_content || !record_frame) {
       REXLOG_ERROR("shift_forzatech_render missing required ABI v26 entry points");
@@ -362,6 +389,15 @@ struct RenderApi {
     get_debug_stats = nullptr;
     dump_frame_manifest = nullptr;
     get_parity_summary = nullptr;
+    has_car_asset = nullptr;
+    prewarm_car = nullptr;
+    set_car_livery_blocks = nullptr;
+    set_car_livery_rgba = nullptr;
+    clear_car_livery = nullptr;
+    set_car_digital_gauge_blocks = nullptr;
+    set_car_digital_gauge_rgba = nullptr;
+    clear_car_digital_gauge = nullptr;
+    set_car_damage_ex = nullptr;
   }
 };
 
@@ -414,9 +450,25 @@ struct SceneSnapshot {
   std::vector<ShiftSmashableBodyState> smashable_bodies;
   bool guest_smashables_authoritative = false;
   std::vector<ShiftDrivingLineVertex> driving_line_vertices;
+  // M4: Live guest race/showroom cars, Autovista *_SLOD bones, mirror & gauge/livery/damage.
+  bool rearview_mirror_enabled = false;
+  float mirror_vp[16]{};
+  float mirror_eye[3]{};
+  std::vector<ShiftCarState> cars;
+  std::vector<fm4_cars::Fm4ExtractedCar> extracted_cars;
+  std::vector<ShiftAnimBone32> anim_bones;
+  // M5: Live guest particles, crowds, animated pgeo models, and skidmarks.
+  std::vector<ShiftCrowdSpectatorState> crowd_spectators;
+  uint64_t crowd_layout_hash = 0u;
+  std::vector<ShiftSkidQuadState> skid_quads;
+  uint64_t skid_layout_hash = 0u;
+  std::vector<ShiftParticleEmitterState> particle_emitters;
+  std::vector<ShiftParticleState> particles;
+  uint64_t particle_layout_hash = 0u;
+  std::vector<ShiftAnimatedObjectState> animated_objects;
 };
 
-// Shared M2/M3 observed guest state (written by read-only TU4 observer hooks).
+// Shared M2/M3/M4/M5 observed guest state (written by read-only TU4 observer hooks).
 std::mutex g_obs_mutex;
 std::string g_observed_track = "HomeSpace07";
 std::string g_observed_ribbon = "ribbon_00";
@@ -425,9 +477,76 @@ uint64_t g_observed_track_gen = 1u;
 std::atomic<uint64_t> g_vdswap_seq{0u};
 std::atomic<uint32_t> g_race_session_addr{0u};
 std::atomic<uint32_t> g_active_track_addr{0u};
+std::atomic<uint64_t> g_sim_step_seq{0u};
+std::atomic<uint64_t> g_livery_bake_gen{1u};
 
 Fm4AuthLightingStore g_auth_lighting_store{};
 fm4_world_oids::Fm4WorldOidsStore g_world_oids_store{};
+CoherentPoseRing<CoherentSimPoseSnapshot> g_pose_ring{};
+fm4_cars::Fm4PresentationCarRegistry g_pres_car_registry{};
+fm4_vfx::Fm4VfxRegistry g_vfx_registry{};
+
+inline uint64_t SteadyNowNs() {
+  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count());
+}
+
+// Builds Vulkan reversed-Z rear-facing mirror VP from player chassis basis using
+// FM4's verified CMirrorRenderer (0x828D9BA8) frustum: fovY=15 deg, aspect=4.5, zn=0.2, zf=5000.
+void BuildFm4RearviewMirrorVp(const float rx[3], const float ry[3], const float rz[3],
+                              const double car_pos[3], float out_vp[16], float out_eye[3]) {
+  const double ex = car_pos[0] + ry[0] * 1.08 + rz[0] * 0.25;
+  const double ey = car_pos[1] + ry[1] * 1.08 + rz[1] * 0.25;
+  const double ez = car_pos[2] + ry[2] * 1.08 + rz[2] * 0.25;
+  out_eye[0] = float(ex);
+  out_eye[1] = float(ey);
+  out_eye[2] = float(ez);
+  const double r[3] = {-rx[0], -rx[1], -rx[2]};
+  const double f[3] = {-rz[0], -rz[1], -rz[2]};
+  const double u[3] = {ry[0], ry[1], ry[2]};
+  double view[16]{};
+  view[0] = r[0]; view[4] = r[1]; view[8] = r[2];
+  view[12] = -(r[0] * ex + r[1] * ey + r[2] * ez);
+  view[1] = u[0]; view[5] = u[1]; view[9] = u[2];
+  view[13] = -(u[0] * ex + u[1] * ey + u[2] * ez);
+  view[2] = -f[0]; view[6] = -f[1]; view[10] = -f[2];
+  view[14] = (f[0] * ex + f[1] * ey + f[2] * ez);
+  view[15] = 1.0;
+  const double zn = 0.20, zf = 5000.0;
+  const double fy = 7.595754112725150;   // 1 / tan(7.5 deg)
+  const double fx = fy / 4.5;            // 1.687945358383367
+  double proj[16]{};
+  proj[0] = fx;
+  proj[5] = -fy;
+  proj[10] = zn / (zf - zn);
+  proj[11] = -1.0;
+  proj[14] = (zf * zn) / (zf - zn);
+  for (int c = 0; c < 4; ++c) {
+    for (int row = 0; row < 4; ++row) {
+      out_vp[c * 4 + row] = float(proj[0 * 4 + row] * view[c * 4 + 0] +
+                                  proj[1 * 4 + row] * view[c * 4 + 1] +
+                                  proj[2 * 4 + row] * view[c * 4 + 2] +
+                                  proj[3 * 4 + row] * view[c * 4 + 3]);
+    }
+  }
+}
+
+void QuatToBasisRows(const float q[4], float rx[3], float ry[3], float rz[3]) {
+  const float x = q[0], y = q[1], z = q[2], w = q[3];
+  const float xx = x * x, yy = y * y, zz = z * z;
+  const float xy = x * y, xz = x * z, yz = y * z;
+  const float wx = w * x, wy = w * y, wz = w * z;
+  rx[0] = 1.0f - 2.0f * (yy + zz);
+  rx[1] = 2.0f * (xy + wz);
+  rx[2] = 2.0f * (xz - wy);
+  ry[0] = 2.0f * (xy - wz);
+  ry[1] = 1.0f - 2.0f * (xx + zz);
+  ry[2] = 2.0f * (yz + wx);
+  rz[0] = 2.0f * (xz + wy);
+  rz[1] = 2.0f * (yz - wx);
+  rz[2] = 1.0f - 2.0f * (xx + yy);
+}
 
 struct ObservedCameraState {
   std::mutex mtx;
@@ -435,6 +554,10 @@ struct ObservedCameraState {
   float proj_mat[16]{};
   uint64_t frame_stamp = 0u;
   bool valid = false;
+  float mirror_view_mat[16]{};
+  float mirror_proj_mat[16]{};
+  uint64_t mirror_stamp = 0u;
+  bool mirror_valid = false;
 };
 ObservedCameraState g_obs_cam{};
 
@@ -595,8 +718,186 @@ class BridgeImpl {
       snap.smashable_bodies = std::move(merged_oids.smashable_bodies);
       snap.guest_smashables_authoritative = merged_oids.has_coll_objs;
       snap.driving_line_vertices = std::move(merged_oids.driving_line_vertices);
-      if (merged_oids.has_pvs || merged_oids.has_coll_objs) {
+    if (merged_oids.has_pvs || merged_oids.has_coll_objs) {
         snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_WORLD_OIDS;
+      }
+    }
+
+    // M4: Guest-authoritative 12/16-car race grids (360 Hz CoherentPoseRing) OR
+    // Homespace / Autovista *_SLOD cars + articulated bones + gauges + liveries + mirror.
+    auto* ks = rex::system::kernel_state();
+    auto* mem = ks ? ks->memory() : nullptr;
+    if (mem) {
+      auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+      auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
+      auto rd_f32 = [mem](uint32_t a, float& v) { return SafeReadGuestF32(mem, a, v); };
+      const bool neg_z = REXCVAR_GET(crimson_native_negate_world_z);
+      uint32_t race_sess = fm4_cars::ResolveFm4RaceSession(rd_u32);
+      if (!race_sess) race_sess = g_race_session_addr.load(std::memory_order_acquire);
+
+      if (race_sess != 0u) {
+        uint8_t sess_paused = 0u;
+        if (SafeReadGuestU8(mem, race_sess + fm4_cars::kRaceSessionPausedU8Ofs, sess_paused) &&
+            sess_paused != 0u) {
+          snap.is_paused = true;
+        }
+        (void)fm4_cars::ExtractFm4RaceCars(race_sess, rd_u32, rd_u8, rd_f32, neg_z,
+                                           snap.extracted_cars, nullptr);
+        const bool lockstep_now = (REXCVAR_GET(crimson_native_renderer_compare) >= 1u) ||
+                                  (dual_cap_state_.load(std::memory_order_acquire) != 0u) ||
+                                  IsParityBundleConfigured();
+        if (!lockstep_now && !snap.is_paused && g_pose_ring.publish_count() > 0u) {
+          CoherentSimPoseSnapshot interp{};
+          const uint64_t now_ns = SteadyNowNs();
+          const uint64_t sample_ns = (now_ns > 4'000'000ull) ? (now_ns - 4'000'000ull) : now_ns;
+          if (g_pose_ring.ReadInterpolated(race_sess, uint32_t(track_gen), sample_ns,
+                                           250'000'000ull, interp)) {
+            for (auto& ec : snap.extracted_cars) {
+              const auto* cp = FindCoherentCarPose(interp, uint32_t(ec.state.stable_id));
+              if (!cp) continue;
+              ec.state.position[0] = cp->position[0];
+              ec.state.position[1] = cp->position[1];
+              ec.state.position[2] = cp->position[2];
+              fm4_world_oids::BasisRowsToQuatFm4(cp->rx, cp->ry, cp->rz,
+                                                 ec.state.orientation_quat);
+              for (int k = 0; k < 3; ++k) ec.state.velocity[k] = cp->velocity[k];
+              for (int w = 0; w < 4; ++w) {
+                ec.state.wheels[w].spin_rad = cp->wheels[w].spin_rad;
+                ec.state.wheels[w].steer_rad = cp->wheels[w].steer_rad;
+              }
+            }
+          }
+        }
+        for (auto& ec : snap.extracted_cars) {
+          if (ec.pres_addr) {
+            g_pres_car_registry.AttachBones(ec.pres_addr, ec.state, snap.anim_bones);
+          }
+        }
+      }
+      if (snap.extracted_cars.empty()) {
+        const bool force_slod = (track.find("AutoVista") != std::string::npos ||
+                                 track.find("Autovista") != std::string::npos ||
+                                 track.find("Homespace03") != std::string::npos ||
+                                 track.find("HomeSpace03") != std::string::npos);
+        fm4_cars::ExtractFm4ShowroomCars(g_pres_car_registry, rd_u32, rd_u8, rd_f32, neg_z,
+                                         force_slod, snap.extracted_cars, snap.anim_bones);
+      }
+
+      bool any_gauge = false;
+      snap.cars.reserve(snap.extracted_cars.size());
+      for (size_t i = 0; i < snap.extracted_cars.size(); ++i) {
+        auto& ec = snap.extracted_cars[i];
+        if (ec.gauge_tex.valid) any_gauge = true;
+        if (!snap.is_showroom && snap.valid_3d && (ec.state.is_player != 0u || i == 0u)) {
+          float rx[3]{}, ry[3]{}, rz[3]{};
+          QuatToBasisRows(ec.state.orientation_quat, rx, ry, rz);
+          const double dx = snap.eye_d[0] - ec.state.position[0];
+          const double dy = snap.eye_d[1] - ec.state.position[1];
+          const double dz = snap.eye_d[2] - ec.state.position[2];
+          const double lx = dx * rx[0] + dy * rx[1] + dz * rx[2];
+          const double ly = dx * ry[0] + dy * ry[1] + dz * ry[2];
+          const double lz = dx * rz[0] + dy * rz[1] + dz * rz[2];
+          if (std::fabs(lx) < 0.95 && ly > 0.25 && ly < 1.75 && std::fabs(lz) < 1.25) {
+            ec.state.is_cockpit_view = 1u;
+            snap.rearview_mirror_enabled = true;
+            bool used_guest_mirror = false;
+            float mv[16]{}, mp[16]{};
+            {
+              std::lock_guard clk(g_obs_cam.mtx);
+              if (g_obs_cam.mirror_valid && seq <= g_obs_cam.mirror_stamp + 8u) {
+                std::memcpy(mv, g_obs_cam.mirror_view_mat, sizeof(mv));
+                std::memcpy(mp, g_obs_cam.mirror_proj_mat, sizeof(mp));
+                used_guest_mirror = true;
+              }
+            }
+            if (used_guest_mirror) {
+              double mvp_d[16]{}, meye_d[3]{};
+              float mfov = 0.0f, mzn = 0.2f, mzf = 5000.0f, mp0 = 0.0f, mp1 = 0.0f;
+              if (BuildVulkanVpFromGuestView(mv, mp, neg_z, mvp_d, meye_d, mfov, mzn, mzf, mp0,
+                                             mp1)) {
+                for (int k = 0; k < 16; ++k) snap.mirror_vp[k] = float(mvp_d[k]);
+                for (int k = 0; k < 3; ++k) snap.mirror_eye[k] = float(meye_d[k]);
+              } else {
+                used_guest_mirror = false;
+              }
+            }
+            if (!used_guest_mirror) {
+              BuildFm4RearviewMirrorVp(rx, ry, rz, ec.state.position, snap.mirror_vp,
+                                       snap.mirror_eye);
+            }
+          }
+        }
+        snap.cars.push_back(ec.state);
+      }
+      if (any_gauge) {
+        snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_DIGITAL_GAUGES;
+      }
+
+      // M5: Guest-authoritative Skidmarks, Particles, Crowds, and Animated Models.
+      // Strict NC6 lifecycle hygiene: showroom / menu clears all track VFX cleanly.
+      if (snap.is_showroom) {
+        snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_SKIDMARKS | SHIFT_FRAME_FLAG_AUTH_PARTICLES |
+                            SHIFT_FRAME_FLAG_AUTH_CROWDS | SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO;
+      } else {
+        auto rd_u16 = [mem](uint32_t a, uint16_t& v) { return SafeReadGuestU16(mem, a, v); };
+        if (fm4_vfx::ExtractFm4Skidmarks(fm4_vfx::kSkidMarksSingletonAddr, rd_u32, rd_u16, rd_f32,
+                                         neg_z, snap.skid_quads, snap.skid_layout_hash)) {
+          snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_SKIDMARKS;
+        }
+        if (const uint32_t p_pres = g_vfx_registry.ActiveParticlePres(track_gen); p_pres != 0u) {
+          if (fm4_vfx::ExtractFm4Particles(p_pres, rd_u32, rd_u16, rd_u8, rd_f32, neg_z,
+                                           snap.particle_emitters, snap.particles,
+                                           snap.particle_layout_hash)) {
+            snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_PARTICLES;
+          }
+        }
+        bool got_crowds = g_vfx_registry.CopyCachedCrowds(track_gen, seq, 16u,
+                                                          snap.crowd_spectators,
+                                                          snap.crowd_layout_hash);
+        if (!got_crowds) {
+          if (const uint32_t c_pres = g_vfx_registry.ActiveCrowdPres(track_gen); c_pres != 0u) {
+            got_crowds = fm4_vfx::ExtractFm4Crowds(c_pres, rd_u32, rd_u16, rd_u8, rd_f32, neg_z,
+                                                   snap.crowd_spectators, snap.crowd_layout_hash);
+          }
+        }
+        if (got_crowds) {
+          snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_CROWDS;
+        }
+        if (fm4_vfx::ExtractFm4AnimatedModels(g_vfx_registry, track_gen, rd_u32, rd_u8, rd_f32,
+                                              neg_z, snap.animated_objects) ||
+            g_vfx_registry.LiveAnimCount() > 0u) {
+          snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO;
+        }
+
+        static std::atomic<uint64_t> last_vfx_log_sig{0u};
+        const uint64_t vsig = (track_gen << 32) ^ (uint64_t(snap.crowd_spectators.size() > 0u) << 3) ^
+                              (uint64_t(snap.skid_quads.size() > 0u) << 2) ^
+                              (uint64_t(snap.particles.size() > 0u) << 1) ^
+                              uint64_t(snap.animated_objects.size() > 0u);
+        if ((snap.crowd_spectators.size() + snap.skid_quads.size() + snap.particles.size() +
+             snap.animated_objects.size()) > 0u &&
+            last_vfx_log_sig.exchange(vsig, std::memory_order_relaxed) != vsig) {
+          REXLOG_INFO(
+              "FM4 M5 VFX active (gen={}, crowds={}, skids={}, particles={} ({} emitters), "
+              "anim_models={})",
+              track_gen, snap.crowd_spectators.size(), snap.skid_quads.size(),
+              snap.particles.size(), snap.particle_emitters.size(), snap.animated_objects.size());
+        }
+      }
+
+      static std::atomic<uint64_t> last_car_log_sig{0u};
+      const uint64_t sig = (track_gen << 24) ^ (uint64_t(snap.cars.size()) << 8) ^
+                           (snap.cars.empty() ? 0u : uint64_t(snap.cars[0].is_cockpit_view)) ^
+                           (uint64_t(snap.anim_bones.size()) << 16);
+      if (!snap.cars.empty() && last_car_log_sig.exchange(sig, std::memory_order_relaxed) != sig) {
+        REXLOG_INFO(
+            "FM4 M4 cars extracted (gen={}, count={}, [0]='{}' pos=[{:.1f},{:.1f},{:.1f}] "
+            "slod={} cockpit={} bones={} livery={} gauge={} race_sess=0x{:08X})",
+            track_gen, snap.cars.size(), snap.cars[0].media_name, snap.cars[0].position[0],
+            snap.cars[0].position[1], snap.cars[0].position[2], snap.cars[0].prefer_slod,
+            snap.cars[0].is_cockpit_view, snap.anim_bones.size(),
+            snap.extracted_cars[0].livery_tex.valid ? 1 : 0,
+            snap.extracted_cars[0].gauge_tex.valid ? 1 : 0, race_sess);
       }
     }
 
@@ -627,6 +928,9 @@ class BridgeImpl {
         char werr[256]{};
         if (api_.set_world(ctx_, target_spec.c_str(), fx, fz, werr, sizeof(werr)) == 0) {
           loaded_world_spec_ = target_spec;
+          livery_cache_.clear();
+          damage_cache_.clear();
+          gauge_frame_counter_ = 0u;
           if (api_.reset_auto_exposure) api_.reset_auto_exposure(ctx_);
           REXLOG_INFO("ForzaTech FM4 switched world to {} (tod_index={})", loaded_world_spec_,
                       tod);
@@ -1176,6 +1480,72 @@ class BridgeImpl {
       api_.reset_auto_exposure(ctx_);
     }
 
+    // M4: Sync live guest vinyl liveries, per-car digital gauges, and damage_ex once car assets
+    // finish streaming (shift_render_has_car_asset == 1). Zero silent fallbacks.
+    auto* ks = rex::system::kernel_state();
+    auto* mem = ks ? ks->memory() : nullptr;
+    if (mem && !p.snap.extracted_cars.empty()) {
+      const uint64_t bake_gen = g_livery_bake_gen.load(std::memory_order_acquire);
+      const uint32_t gframe = ++gauge_frame_counter_;
+      for (const auto& ec : p.snap.extracted_cars) {
+        const uint64_t sid = ec.state.stable_id;
+        if (api_.has_car_asset && api_.has_car_asset(ctx_, sid) != 1) continue;
+
+        if (ec.livery_tex.valid && api_.set_car_livery_blocks) {
+          const LiveryCacheKey key{ec.livery_tex.phys_addr, ec.livery_tex.width,
+                                   ec.livery_tex.height, ec.livery_tex.data_format, bake_gen};
+          auto it = livery_cache_.find(sid);
+          if (it == livery_cache_.end() || !(it->second == key)) {
+            const uint64_t phys = ec.livery_tex.phys_addr;
+            if (phys > 0u && phys < 0x20000000ull) {
+              const auto* pbytes = mem->TranslatePhysical<const uint8_t*>(uint32_t(phys));
+              const size_t avail = size_t(0x20000000ull - phys);
+              uint32_t vk_fmt = 0u;
+              if (pbytes && fm4_cars::UntileXenosTextureBlocks(pbytes, avail, ec.livery_tex,
+                                                               tex_scratch_, vk_fmt)) {
+                char lerr[128]{};
+                if (api_.set_car_livery_blocks(ctx_, sid, tex_scratch_.data(), tex_scratch_.size(),
+                                               ec.livery_tex.width, ec.livery_tex.height, vk_fmt,
+                                               lerr, sizeof(lerr)) == 0) {
+                  livery_cache_[sid] = key;
+                }
+              }
+            }
+          }
+        }
+
+        const bool want_gauge = ec.gauge_tex.valid && api_.set_car_digital_gauge_blocks &&
+                                (ec.state.is_cockpit_view != 0u || ec.state.prefer_slod != 0u ||
+                                 (ec.state.is_player != 0u && (gframe % 4u) == 0u));
+        if (want_gauge) {
+          const uint64_t phys = ec.gauge_tex.phys_addr;
+          if (phys > 0u && phys < 0x20000000ull) {
+            const auto* pbytes = mem->TranslatePhysical<const uint8_t*>(uint32_t(phys));
+            const size_t avail = size_t(0x20000000ull - phys);
+            uint32_t vk_fmt = 0u;
+            if (pbytes && fm4_cars::UntileXenosTextureBlocks(pbytes, avail, ec.gauge_tex,
+                                                             tex_scratch_, vk_fmt)) {
+              char gerr[128]{};
+              (void)api_.set_car_digital_gauge_blocks(
+                  ctx_, sid, tex_scratch_.data(), tex_scratch_.size(), ec.gauge_tex.width,
+                  ec.gauge_tex.height, vk_fmt, gerr, sizeof(gerr));
+            }
+          }
+        }
+
+        if (ec.has_damage && api_.set_car_damage_ex) {
+          auto dit = damage_cache_.find(sid);
+          const bool changed =
+              dit == damage_cache_.end() ||
+              std::memcmp(&dit->second, &ec.damage, sizeof(ShiftCarDamageDesc)) != 0;
+          if (changed) {
+            api_.set_car_damage_ex(ctx_, sid, &ec.damage);
+            damage_cache_[sid] = ec.damage;
+          }
+        }
+      }
+    }
+
     ShiftFrameDesc fd{};
     fd.frame_seq = p.snap.seq;
     std::memcpy(fd.view_proj_d, p.snap.view_proj_d, sizeof(fd.view_proj_d));
@@ -1222,6 +1592,43 @@ class BridgeImpl {
     if (!p.snap.driving_line_vertices.empty()) {
       fd.driving_line_vertex_count = static_cast<uint32_t>(p.snap.driving_line_vertices.size());
       fd.driving_line_vertices = p.snap.driving_line_vertices.data();
+    }
+    if (!p.snap.cars.empty()) {
+      fd.car_count = static_cast<uint32_t>(p.snap.cars.size());
+      fd.cars = p.snap.cars.data();
+    }
+    if (!p.snap.anim_bones.empty()) {
+      fd.anim_bone_count = static_cast<uint32_t>(p.snap.anim_bones.size());
+      fd.anim_bones = p.snap.anim_bones.data();
+    }
+    if (p.snap.rearview_mirror_enabled) {
+      fd.rearview_mirror_enabled = 1u;
+      std::memcpy(fd.mirror_vp, p.snap.mirror_vp, sizeof(fd.mirror_vp));
+      std::memcpy(fd.mirror_eye, p.snap.mirror_eye, sizeof(fd.mirror_eye));
+    }
+    if ((p.snap.frame_flags & SHIFT_FRAME_FLAG_AUTH_CROWDS) != 0u) {
+      fd.crowd_spectator_count = static_cast<uint32_t>(p.snap.crowd_spectators.size());
+      fd.crowd_spectators =
+          p.snap.crowd_spectators.empty() ? nullptr : p.snap.crowd_spectators.data();
+      fd.crowd_layout_hash = p.snap.crowd_layout_hash;
+    }
+    if ((p.snap.frame_flags & SHIFT_FRAME_FLAG_AUTH_SKIDMARKS) != 0u) {
+      fd.skid_quad_count = static_cast<uint32_t>(p.snap.skid_quads.size());
+      fd.skid_quads = p.snap.skid_quads.empty() ? nullptr : p.snap.skid_quads.data();
+      fd.skid_layout_hash = p.snap.skid_layout_hash;
+    }
+    if ((p.snap.frame_flags & SHIFT_FRAME_FLAG_AUTH_PARTICLES) != 0u) {
+      fd.particle_emitter_count = static_cast<uint32_t>(p.snap.particle_emitters.size());
+      fd.particle_emitters =
+          p.snap.particle_emitters.empty() ? nullptr : p.snap.particle_emitters.data();
+      fd.particle_count = static_cast<uint32_t>(p.snap.particles.size());
+      fd.particles = p.snap.particles.empty() ? nullptr : p.snap.particles.data();
+      fd.particle_layout_hash = p.snap.particle_layout_hash;
+    }
+    if ((p.snap.frame_flags & SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO) != 0u) {
+      fd.animated_object_count = static_cast<uint32_t>(p.snap.animated_objects.size());
+      fd.animated_objects =
+          p.snap.animated_objects.empty() ? nullptr : p.snap.animated_objects.data();
     }
 
     ShiftRenderTargetDesc td{};
@@ -1306,6 +1713,19 @@ class BridgeImpl {
           gin.auth_has_extended = snap_copy.auth_has_extended;
           gin.driving_line_vertex_count =
               static_cast<uint32_t>(snap_copy.driving_line_vertices.size());
+          gin.car_count = static_cast<uint32_t>(snap_copy.cars.size());
+          gin.cars = snap_copy.cars.empty() ? nullptr : snap_copy.cars.data();
+          gin.anim_bone_count = static_cast<uint32_t>(snap_copy.anim_bones.size());
+          gin.animated_object_count = static_cast<uint32_t>(snap_copy.animated_objects.size());
+          gin.animated_objects =
+              snap_copy.animated_objects.empty() ? nullptr : snap_copy.animated_objects.data();
+          gin.crowd_spectator_count = static_cast<uint32_t>(snap_copy.crowd_spectators.size());
+          gin.crowd_layout_hash = snap_copy.crowd_layout_hash;
+          gin.skid_quad_count = static_cast<uint32_t>(snap_copy.skid_quads.size());
+          gin.skid_layout_hash = snap_copy.skid_layout_hash;
+          gin.particle_emitter_count = static_cast<uint32_t>(snap_copy.particle_emitters.size());
+          gin.particle_count = static_cast<uint32_t>(snap_copy.particles.size());
+          gin.particle_layout_hash = snap_copy.particle_layout_hash;
           gin.smashable_body_count = static_cast<uint32_t>(snap_copy.smashable_bodies.size());
           gin.hidden_world_oid_count = static_cast<uint32_t>(snap_copy.hidden_world_oids.size());
           gin.hidden_world_oids_hash = snap_copy.hidden_world_oids_hash;
@@ -1403,6 +1823,22 @@ class BridgeImpl {
   uint32_t dual_cap_warmup_left_ = 0u;
   DualCaptureMeta dual_cap_meta_{};
 
+  struct LiveryCacheKey {
+    uint32_t phys_addr = 0u;
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    uint32_t data_format = 0u;
+    uint64_t bake_gen = 0u;
+    bool operator==(const LiveryCacheKey& o) const {
+      return phys_addr == o.phys_addr && width == o.width && height == o.height &&
+             data_format == o.data_format && bake_gen == o.bake_gen;
+    }
+  };
+  std::unordered_map<uint64_t, LiveryCacheKey> livery_cache_;
+  std::unordered_map<uint64_t, ShiftCarDamageDesc> damage_cache_;
+  std::vector<uint8_t> tex_scratch_;
+  uint32_t gauge_frame_counter_ = 0u;
+
   std::mutex parity_snap_mutex_;
   SceneSnapshot last_parity_snap_{};
   uint32_t last_parity_compare_mode_ = 0u;
@@ -1439,6 +1875,7 @@ void PollM3WorldOidsFromGuest(rex::memory::Memory* mem, uint32_t track_addr, uin
         ++g_observed_track_gen;
         g_auth_lighting_store.ResetForTrackChange(g_observed_track_gen);
         g_world_oids_store.ResetForTrackChange(g_observed_track_gen, g_observed_ribbon);
+        g_vfx_registry.ResetForTrackChange(g_observed_track_gen);
       } else if (pvs.tod_index != g_observed_tod_index) {
         g_observed_tod_index = pvs.tod_index;
         g_auth_lighting_store.InvalidateForTodChange(pvs.tod_index);
@@ -1457,12 +1894,26 @@ void PollM3WorldOidsFromGuest(rex::memory::Memory* mem, uint32_t track_addr, uin
           pvs.active_zones[2]);
     }
 
-    const uint32_t race_sess = g_race_session_addr.load(std::memory_order_acquire);
+    uint32_t race_sess = fm4_cars::ResolveFm4RaceSession(rd_u32);
+    if (!race_sess) race_sess = g_race_session_addr.load(std::memory_order_acquire);
     if (race_sess) {
       fm4_world_oids::Fm4CollObjSnapshot coll{};
       if (fm4_world_oids::ExtractFm4WorldCollObjs(
               race_sess, rd_u32, rd_u8, rd_f32, REXCVAR_GET(crimson_native_negate_world_z), coll)) {
         g_world_oids_store.PublishCollObjs(coll, tgen, ribbon, seq);
+        static std::atomic<uint64_t> last_coll_sig{0u};
+        const uint64_t csig = (tgen << 32) ^ (uint64_t(coll.total_coll_objs) << 16) ^
+                              (uint64_t(coll.disturbed_coll_objs) << 8) ^
+                              uint64_t(coll.bodies.size());
+        if ((coll.total_coll_objs > 0u || coll.world_man_count > 0u || coll.game_man_count > 0u ||
+             coll.disturbed_coll_objs > 0u) &&
+            last_coll_sig.exchange(csig, std::memory_order_relaxed) != csig) {
+          REXLOG_INFO(
+              "FM4 M3 Smashables published (gen={}, race_sess=0x{:08X}, world_cnt={}, game_cnt={}, "
+              "total={}, disturbed={}, smashables={}, disturbed_oids={})",
+              tgen, race_sess, coll.world_man_count, coll.game_man_count, coll.total_coll_objs,
+              coll.disturbed_coll_objs, coll.bodies.size(), coll.disturbed_oids.size());
+        }
       }
     }
 
@@ -1767,6 +2218,24 @@ extern "C" REX_FUNC(__imp__sub_82931408);  // CTrackPresentation::LoadTrack
 extern "C" REX_FUNC(__imp__sub_826E0E78);  // CRaceSession::LoadCollObjs
 extern "C" REX_FUNC(__imp__sub_826E0320);  // CRaceSession::Start/Reset (vtbl 0x82001F88 slot 5)
 extern "C" REX_FUNC(__imp__sub_826E3E68);  // CRaceSession::~CRaceSession (vtbl 0x82001F88 slot 0)
+extern "C" REX_FUNC(__imp__sub_82AA9C50);  // CXMemHeapCollection::SetPoolFallback (Step 0)
+extern "C" REX_FUNC(__imp__sub_8238E900);  // CoherentPoseRing::CommitSimStep (360 Hz physics)
+extern "C" REX_FUNC(__imp__sub_828463E0);  // CCarLivery::BlitSectionToLivery
+extern "C" REX_FUNC(__imp__sub_82957C00);  // CCarPresentation_Unified::LoadModel (vtbl slot 5)
+extern "C" REX_FUNC(__imp__sub_8294EA58);  // CCarPresentation_Unified::SetTransform (vtbl slot 17)
+extern "C" REX_FUNC(__imp__sub_8294EE10);  // CCarPresentation_Unified::SetPartTransform (slot 10)
+extern "C" REX_FUNC(__imp__sub_8295B460);  // CCarPresentation_Unified::~dtor (vtbl slot 0)
+extern "C" REX_FUNC(__imp__sub_822A61F0);  // CParticlePresentation_Unified::Update (vtbl slot 6)
+extern "C" REX_FUNC(__imp__sub_8295F508);  // CParticlePresentation_Unified::~dtor (vtbl slot 0)
+extern "C" REX_FUNC(__imp__sub_8295F660);  // CParticlePresentation_Unified(Ref)::~dtor (slot 0)
+extern "C" REX_FUNC(__imp__sub_8295C738);  // CCrowdPresentation_Unified::Load (vtbl slot 5)
+extern "C" REX_FUNC(__imp__sub_8295AE78);  // CCrowdPresentation_Unified::Render (vtbl slot 8)
+extern "C" REX_FUNC(__imp__sub_8295BBB8);  // CCrowdPresentation_Unified::~dtor (vtbl slot 0)
+extern "C" REX_FUNC(__imp__sub_8295CBB8);  // CCrowdPresentation_Unified(Ref)::~dtor (slot 0)
+extern "C" REX_FUNC(__imp__sub_82950918);  // CAnimatedModelPresentation_Unified::LoadModel (slot 6)
+extern "C" REX_FUNC(__imp__sub_82951CA0);  // CAnimatedModelPresentation_Unified::Render (slot 13)
+extern "C" REX_FUNC(__imp__sub_8294FC08);  // CAnimatedModelPresentation_Unified::~dtor (slot 0)
+extern "C" REX_FUNC(__imp__sub_8295CA68);  // CAnimatedModelPresentation_Unified(Ref)::~dtor (slot 0)
 
 namespace crimson::native_renderer::forzatech_bridge {
 namespace {
@@ -1781,8 +2250,23 @@ void ObserveTrackRenderEntry(uint32_t track_addr, uint32_t view_addr, uint32_t r
   if (!mem || !track_addr || !view_addr) return;
 
   uint32_t pass_type = 0u;
-  if (!SafeReadGuestU32(mem, view_addr + Fm4LightingLayout::kViewPassTypeOfs, pass_type) ||
-      pass_type < Fm4LightingLayout::kViewPassMainCamera) {
+  if (!SafeReadGuestU32(mem, view_addr + Fm4LightingLayout::kViewPassTypeOfs, pass_type)) {
+    return;
+  }
+  if (pass_type < Fm4LightingLayout::kViewPassMainCamera) {
+    // Observe FM4 Rearview Mirror pass (CMirrorRenderer 0x828D9BA8: fovY=15 deg -> p5~7.596,
+    // aspect=4.5 -> p0~1.688) when rendered on non-main pass.
+    float mv[16]{}, mp[16]{};
+    if (SafeReadGuestMat4(mem, view_addr + 80u, mv) &&
+        SafeReadGuestMat4(mem, view_addr + 208u, mp) &&
+        std::fabs(mp[5]) > 6.5f && std::fabs(mp[5]) < 8.5f &&
+        std::fabs(mp[0]) > 1.2f && std::fabs(mp[0]) < 2.2f) {
+      std::lock_guard clk(g_obs_cam.mtx);
+      std::memcpy(g_obs_cam.mirror_view_mat, mv, sizeof(mv));
+      std::memcpy(g_obs_cam.mirror_proj_mat, mp, sizeof(mp));
+      g_obs_cam.mirror_stamp = g_vdswap_seq.load(std::memory_order_acquire);
+      g_obs_cam.mirror_valid = true;
+    }
     return;
   }
   g_active_track_addr.store(track_addr, std::memory_order_release);
@@ -2037,6 +2521,8 @@ extern "C" REX_FUNC(sub_82931408) {
         ++g_observed_track_gen;
         g_auth_lighting_store.ResetForTrackChange(g_observed_track_gen);
         g_world_oids_store.ResetForTrackChange(g_observed_track_gen, g_observed_ribbon);
+        g_vfx_registry.ResetForTrackChange(g_observed_track_gen);
+        g_pose_ring.Reset();
         new_spec = g_observed_track + "/" + g_observed_ribbon;
         new_tod = g_observed_tod_index;
         REXLOG_INFO("FM4 CTrackPresentation::LoadTrack observed: track={} ribbon={} tod={} gen={}",
@@ -2070,7 +2556,296 @@ extern "C" REX_FUNC(sub_826E3E68) {
   const uint32_t session_addr = ctx.r3.u32;
   uint32_t expected = session_addr;
   g_race_session_addr.compare_exchange_strong(expected, 0u, std::memory_order_acq_rel);
+  g_pose_ring.Reset();
+  {
+    std::lock_guard olk(g_obs_mutex);
+    g_vfx_registry.ResetForTrackChange(g_observed_track_gen);
+  }
   __imp__sub_826E3E68(ctx, base);
+}
+
+// Step 0 Prerequisite Fix (verified .local/re/suite01_bernese_root_cause.md):
+// Keep CXMemHeapCollection pool 32 (streamingGPU) falling back to pool 34 (fixedGPU, ~33 MB free)
+// in 1P instead of 6 (NONE), preventing Xenos streamingGPU OOM on Alps / Camino road decks!
+extern "C" REX_FUNC(sub_82AA9C50) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  if (ctx.r4.u32 == fm4_cars::kPoolStreamingGpu && ctx.r5.u32 == fm4_cars::kPoolFallbackNone) {
+    ctx.r5.u64 = fm4_cars::kPoolFallbackFixedGpu;
+    static std::atomic<bool> logged_once{false};
+    if (!logged_once.exchange(true, std::memory_order_relaxed)) {
+      REXLOG_INFO(
+          "FM4 Step 0: retained pool 32 (streamingGPU) -> pool 34 (fixedGPU) fallback in 1P");
+    }
+  }
+  __imp__sub_82AA9C50(ctx, base);
+}
+
+// M4: 360 Hz physics CoherentPoseRing commit observer (sub_8238E900).
+extern "C" REX_FUNC(sub_8238E900) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  __imp__sub_8238E900(ctx, base);
+
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (!mem) return;
+  auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+  auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
+  auto rd_f32 = [mem](uint32_t a, float& v) { return SafeReadGuestF32(mem, a, v); };
+  uint32_t race_sess = fm4_cars::ResolveFm4RaceSession(rd_u32);
+  if (!race_sess) race_sess = g_race_session_addr.load(std::memory_order_acquire);
+  if (!race_sess) return;
+
+  uint64_t tgen = 0u;
+  {
+    std::lock_guard olk(g_obs_mutex);
+    tgen = g_observed_track_gen;
+  }
+  CoherentSimPoseSnapshot pose_snap{};
+  std::vector<fm4_cars::Fm4ExtractedCar> tmp_cars;
+  if (fm4_cars::ExtractFm4RaceCars(race_sess, rd_u32, rd_u8, rd_f32,
+                                   REXCVAR_GET(crimson_native_negate_world_z), tmp_cars,
+                                   &pose_snap) &&
+      pose_snap.valid != 0u) {
+    pose_snap.sim_step_seq = g_sim_step_seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    pose_snap.steady_ns = SteadyNowNs();
+    pose_snap.world_addr = race_sess;
+    pose_snap.track_id = uint32_t(tgen);
+    g_pose_ring.Publish(pose_snap);
+  }
+}
+
+// M4: Vinyl livery bake observer (CCarLivery::BlitSectionToLivery, sub_828463E0).
+extern "C" REX_FUNC(sub_828463E0) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  __imp__sub_828463E0(ctx, base);
+  g_livery_bake_gen.fetch_add(1u, std::memory_order_release);
+}
+
+// M4: CCarPresentation_Unified::LoadModel (vtbl 0x821578BC slot 5).
+extern "C" REX_FUNC(sub_82957C00) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  __imp__sub_82957C00(ctx, base);
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (mem && pres_addr) {
+    auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+    auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
+    std::string raw_path;
+    (void)fm4_world_oids::ReadGuestStdString(pres_addr + fm4_cars::kCarPresCarbinPathStrOfs,
+                                             rd_u32, rd_u8, raw_path, 128u);
+    uint8_t is_slod = 0u;
+    (void)SafeReadGuestU8(mem, pres_addr + fm4_cars::kCarPresIsSlodU8Ofs, is_slod);
+    const bool slod_flag = (is_slod != 0u) || fm4_cars::PathContainsSlod(raw_path);
+    const std::string stem = fm4_cars::ExtractCarMediaStem(raw_path);
+    g_pres_car_registry.OnLoadOrTouch(pres_addr, stem, slod_flag,
+                                      g_vdswap_seq.load(std::memory_order_acquire));
+    REXLOG_INFO("FM4 CCarPresentation::LoadModel observed: pres=0x{:08X} raw='{}' stem='{}' slod={}",
+                pres_addr, raw_path, stem, slod_flag ? 1 : 0);
+  }
+}
+
+// M4: CCarPresentation_Unified::SetTransform (vtbl 0x821578BC slot 17).
+extern "C" REX_FUNC(sub_8294EA58) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  __imp__sub_8294EA58(ctx, base);
+  if (pres_addr) {
+    g_pres_car_registry.OnLoadOrTouch(pres_addr, std::string{}, false,
+                                      g_vdswap_seq.load(std::memory_order_acquire));
+  }
+}
+
+// M4: CCarPresentation_Unified::SetPartTransform (vtbl 0x821578BC slot 10, Autovista *_SLOD).
+// Verified ABI from sub_8294EE10: r3=pres, r4=part_idx, 64 B row-major 4x4 in r5..r10
+// (hi32=even float, lo32=odd float) + caller stack r1+80..95 (row 3 translation).
+extern "C" REX_FUNC(sub_8294EE10) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  const uint32_t part_idx = ctx.r4.u32;
+  const uint32_t caller_sp = ctx.r1.u32;
+  const uint64_t gprs[6] = {ctx.r5.u64, ctx.r6.u64, ctx.r7.u64,
+                            ctx.r8.u64, ctx.r9.u64, ctx.r10.u64};
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (mem && pres_addr && part_idx < fm4_cars::Fm4PresentationCarRegistry::kMaxBonesPerCar) {
+    float m[16]{};
+    for (int i = 0; i < 6; ++i) {
+      const uint32_t hi = uint32_t(gprs[i] >> 32u);
+      const uint32_t lo = uint32_t(gprs[i] & 0xFFFFFFFFu);
+      std::memcpy(&m[i * 2 + 0], &hi, sizeof(float));
+      std::memcpy(&m[i * 2 + 1], &lo, sizeof(float));
+    }
+    bool stack_ok = true;
+    for (int k = 0; k < 4; ++k) {
+      if (!SafeReadGuestF32(mem, caller_sp + 80u + uint32_t(k) * 4u, m[12 + k])) {
+        stack_ok = false;
+        break;
+      }
+    }
+    if (stack_ok) {
+      g_pres_car_registry.OnSetPartTransform(pres_addr, part_idx, m,
+                                             g_vdswap_seq.load(std::memory_order_acquire));
+    }
+  }
+  __imp__sub_8294EE10(ctx, base);
+}
+
+// M4: CCarPresentation_Unified::~CCarPresentation_Unified (vtbl 0x821578BC slot 0).
+extern "C" REX_FUNC(sub_8295B460) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  if (pres_addr) {
+    g_pres_car_registry.OnDestroy(pres_addr);
+  }
+  __imp__sub_8295B460(ctx, base);
+}
+
+// ---------------------------------------------------------------------------
+// M5: Particles, Crowds, and Animated Model Presentation Virtual Hooks
+// ---------------------------------------------------------------------------
+extern "C" REX_FUNC(sub_822A61F0) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  __imp__sub_822A61F0(ctx, base);
+  if (pres_addr) {
+    uint64_t tgen = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      tgen = g_observed_track_gen;
+    }
+    g_vfx_registry.OnParticlePresActive(pres_addr, tgen,
+                                        g_vdswap_seq.load(std::memory_order_acquire));
+  }
+}
+
+extern "C" REX_FUNC(sub_8295F508) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  if (ctx.r3.u32) g_vfx_registry.OnParticlePresDestroy(ctx.r3.u32);
+  __imp__sub_8295F508(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8295F660) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  if (ctx.r3.u32) g_vfx_registry.OnParticlePresDestroy(ctx.r3.u32);
+  __imp__sub_8295F660(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8295C738) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  __imp__sub_8295C738(ctx, base);
+  if (pres_addr) {
+    uint64_t tgen = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      tgen = g_observed_track_gen;
+    }
+    g_vfx_registry.OnCrowdPresActive(pres_addr, tgen,
+                                     g_vdswap_seq.load(std::memory_order_acquire));
+  }
+}
+
+extern "C" REX_FUNC(sub_8295AE78) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  __imp__sub_8295AE78(ctx, base);
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (mem && pres_addr) {
+    uint64_t tgen = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      tgen = g_observed_track_gen;
+    }
+    const uint64_t seq = g_vdswap_seq.load(std::memory_order_acquire);
+    auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+    auto rd_u16 = [mem](uint32_t a, uint16_t& v) { return SafeReadGuestU16(mem, a, v); };
+    auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
+    auto rd_f32 = [mem](uint32_t a, float& v) { return SafeReadGuestF32(mem, a, v); };
+    std::vector<ShiftCrowdSpectatorState> specs;
+    uint64_t chash = 0u;
+    if (fm4_vfx::ExtractFm4Crowds(pres_addr, rd_u32, rd_u16, rd_u8, rd_f32,
+                                  REXCVAR_GET(crimson_native_negate_world_z), specs, chash)) {
+      g_vfx_registry.PublishCrowdSnapshot(pres_addr, tgen, seq, std::move(specs), chash);
+    } else {
+      g_vfx_registry.OnCrowdPresActive(pres_addr, tgen, seq);
+    }
+  }
+}
+
+extern "C" REX_FUNC(sub_8295BBB8) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  if (ctx.r3.u32) g_vfx_registry.OnCrowdPresDestroy(ctx.r3.u32);
+  __imp__sub_8295BBB8(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8295CBB8) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  if (ctx.r3.u32) g_vfx_registry.OnCrowdPresDestroy(ctx.r3.u32);
+  __imp__sub_8295CBB8(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_82950918) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  const uint32_t path_arg = ctx.r4.u32;
+  std::string path_str;
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (mem && path_arg) {
+    auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
+    auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
+    if (!fm4_world_oids::ReadGuestStdString(path_arg, rd_u32, rd_u8, path_str, 160u) ||
+        path_str.empty()) {
+      for (uint32_t i = 0u; i < 160u; ++i) {
+        uint8_t ch = 0u;
+        if (!SafeReadGuestU8(mem, path_arg + i, ch) || ch == 0u) break;
+        if (ch < 0x20u || ch >= 0x7Fu) {
+          path_str.clear();
+          break;
+        }
+        path_str.push_back(char(ch));
+      }
+    }
+  }
+  __imp__sub_82950918(ctx, base);
+  if (pres_addr) {
+    uint64_t tgen = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      tgen = g_observed_track_gen;
+    }
+    g_vfx_registry.OnAnimPresLoadOrTouch(pres_addr, path_str, tgen,
+                                         g_vdswap_seq.load(std::memory_order_acquire));
+  }
+}
+
+extern "C" REX_FUNC(sub_82951CA0) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  __imp__sub_82951CA0(ctx, base);
+  if (pres_addr) {
+    uint64_t tgen = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      tgen = g_observed_track_gen;
+    }
+    g_vfx_registry.OnAnimPresLoadOrTouch(pres_addr, std::string{}, tgen,
+                                         g_vdswap_seq.load(std::memory_order_acquire));
+  }
+}
+
+extern "C" REX_FUNC(sub_8294FC08) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  if (ctx.r3.u32) g_vfx_registry.OnAnimPresDestroy(ctx.r3.u32);
+  __imp__sub_8294FC08(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8295CA68) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  if (ctx.r3.u32) g_vfx_registry.OnAnimPresDestroy(ctx.r3.u32);
+  __imp__sub_8295CA68(ctx, base);
 }
 
 #endif  // CRIMSON_SHIFT_HAS_FORZATECH_RENDER

@@ -18,7 +18,11 @@ host_local_lr = true
 
 # Verified FM4 TU4 host overrides:
 #   0x826EDE50: D3D ring-space wait poll (src/ring_wait.cpp)
-host_overridden_functions = [0x826EDE50]
+#   0x82AA9C50: CXMemHeapCollection::SetPoolFallback (Step 0 pool 32 -> 34 fallback)
+#   0x8238E900: CoherentPoseRing::CommitSimStep (Wave 3 M4 360 Hz sim-step boundary)
+#   0x828463E0: BlitSectionToLivery (Wave 3 M4 vinyl livery bake generation)
+#   0x826E0E78: CRaceSession::LoadCollObjs (Wave 2/3 M3/M4 active race session)
+host_overridden_functions = [0x826EDE50, 0x82AA9C50, 0x8238E900, 0x828463E0, 0x826E0E78]
 
 # XAPI fibers, served by ShiftGlue SDK [rexcrt] (verified in default_tu4.bin)
 [rexcrt]
