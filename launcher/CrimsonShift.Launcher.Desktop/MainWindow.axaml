@@ -180,7 +180,7 @@
                                     <ComboBoxItem Tag="125">125%</ComboBoxItem>
                                     <ComboBoxItem Tag="150">150%</ComboBoxItem>
                                 </ComboBox>
-                                <ComboBox Grid.Column="2" x:Name="MsaaCombo" HorizontalAlignment="Stretch" SelectedIndex="2"
+                                <ComboBox Grid.Column="2" x:Name="MsaaCombo" HorizontalAlignment="Stretch" SelectedIndex="1"
                                           SelectionChanged="GraphicsChoice_Changed">
                                     <ComboBoxItem Tag="1">1x MSAA</ComboBoxItem>
                                     <ComboBoxItem Tag="2">2x MSAA</ComboBoxItem>
@@ -242,6 +242,8 @@
                             <CheckBox x:Name="WindowsHdrCheck" Content="Windows HDR" IsChecked="False" Margin="0,0,18,6"/>
                             <CheckBox x:Name="HorPlusCheck" Content="Non-16:9 Hor+ FOV" IsChecked="True" Margin="0,0,18,6"/>
                             <CheckBox x:Name="SkipCopyrightCheck" Content="Skip Copyright Splash" IsChecked="True" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="SkipIntroFmvCheck" Content="Skip Intro FMVs" IsChecked="True" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="AllowFmvSkipCheck" Content="Allow Skip Any FMV" IsChecked="True" Margin="0,0,18,6"/>
                             <CheckBox x:Name="LsfgPerfCheck" Content="LSFG Performance Mode" IsVisible="False" Margin="0,0,18,6"/>
                             <CheckBox x:Name="LsfgFp16Check" Content="LSFG FP16 Shaders" IsVisible="False" Margin="0,0,18,6"/>
                         </WrapPanel>

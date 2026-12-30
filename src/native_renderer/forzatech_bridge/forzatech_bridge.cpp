@@ -2014,7 +2014,8 @@ class BridgeImpl {
                       last_parity_snap_.world_spec.c_str());
       }
     }
-    std::lock_guard cl(ctx_mutex_);
+    std::unique_lock<std::mutex> cl(ctx_mutex_, std::try_to_lock);
+    if (!cl.owns_lock()) return;
     if (ctx_ && api_.get_parity_summary) {
       ShiftParityManifestSummary sum{};
       if (api_.get_parity_summary(ctx_, &sum) == 0) {
@@ -2031,7 +2032,9 @@ class BridgeImpl {
     out.native_active = IsNativeActive();
     out.full_bypass = out.native_active && REXCVAR_GET(crimson_native_renderer_bypass_stage) >= 4u;
     out.capture_ms = last_capture_ms_.load(std::memory_order_relaxed);
-    std::lock_guard cl(ctx_mutex_);
+    // Never stall UI / VdSwap / CLoading::Update while RequestAsyncWorldSwitch holds ctx_mutex_.
+    std::unique_lock<std::mutex> cl(ctx_mutex_, std::try_to_lock);
+    if (!cl.owns_lock()) return;
     if (!loaded_world_spec_.empty()) {
       std::snprintf(out.world_name, sizeof(out.world_name), "%s", loaded_world_spec_.c_str());
     }
@@ -4465,32 +4468,14 @@ extern "C" REX_FUNC(sub_828EE7F0) {
   __imp__sub_828EE7F0(ctx, base);
 }
 
-// Stage 5 scene_cull: Rearview mirror (384x128, 1,046 draws) + Windshield (640x360)
-// elision while preserving *(self+7656)=r4, RT reset (sub_828DC0D0), and COM release (sub_828DBFE8).
-extern "C" REX_FUNC(sub_828DE588) {
-  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) {
-    const uint32_t self = ctx.r3.u32;
-    if (self && base) {
-      base[self + 7656u] = ctx.r4.u8;
-      ctx.r3.u64 = self;
-      __imp__sub_828DC0D0(ctx, base);
-      ctx.r3.u64 = self;
-      __imp__sub_828DBFE8(ctx, base);
-    }
-    return;
-  }
-  __imp__sub_828DE588(ctx, base);
-}
-
-extern "C" REX_FUNC(sub_828D99F0) {
-  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) return;
-  __imp__sub_828D99F0(ctx, base);
-}
-
-extern "C" REX_FUNC(sub_828D9D10) {
-  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) return;
-  __imp__sub_828D9D10(ctx, base);
-}
+// Verified TU4 RE finding (Slice R5): sub_828DE588 / sub_828D99F0 / sub_828D9D10 are one-time
+// render-pass setup functions (0 D3D draws) that allocate the guest CRenderPass objects stored at
+// *(self+7408/+7412/+7416). Autovista (075_SHOWROOM_HOMESPACE -> sub_828E31C8 -> sub_828D9EC8 @
+// lr=0x828D9F50) dereferences *(self+7416), so these setup functions MUST NOT be elided after
+// sub_828DBFE8 clears +7416; actual 3D draw submission is elided at the Stage 5 draw hooks.
+extern "C" REX_FUNC(sub_828DE588) { __imp__sub_828DE588(ctx, base); }
+extern "C" REX_FUNC(sub_828D99F0) { __imp__sub_828D99F0(ctx, base); }
+extern "C" REX_FUNC(sub_828D9D10) { __imp__sub_828D9D10(ctx, base); }
 
 // Stage 5 scene_cull: Particle 3D render submit (4,136 lines, 100% virtual).
 extern "C" REX_FUNC(sub_8236A7B0) {

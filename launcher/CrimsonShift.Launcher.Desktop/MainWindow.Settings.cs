@@ -69,7 +69,7 @@ public partial class MainWindow
                 ? $"{tw}x{th}" : "desktop");
 
             SelectTag(RenderScaleCombo, Get("crimson_native_render_scale_pct", "100"));
-            SelectTag(MsaaCombo, Get("crimson_native_renderer_msaa", "4"));
+            SelectTag(MsaaCombo, Get("crimson_native_renderer_msaa", "2"));
 
             var fs = GetBool("fullscreen", true);
             var borderless = GetBool("present_borderless", true);
@@ -87,6 +87,8 @@ public partial class MainWindow
             WindowsHdrCheck.IsChecked = GetBool("crimson_display_hdr", false);
             HorPlusCheck.IsChecked = GetBool("crimson_shift_hor_plus", true);
             SkipCopyrightCheck.IsChecked = GetBool("crimson_shift_skip_copyright_screen", true);
+            SkipIntroFmvCheck.IsChecked = GetBool("crimson_shift_skip_intro_fmv", true);
+            AllowFmvSkipCheck.IsChecked = GetBool("crimson_shift_allow_fmv_skip", true);
             LsfgPerfCheck.IsChecked = GetBool("present_lsfg_performance", false);
             LsfgFp16Check.IsChecked = GetBool("present_lsfg_fp16", true);
 
@@ -104,7 +106,7 @@ public partial class MainWindow
         var (tw, th) = resTag.Split('x') is [var ws, var hs] && int.TryParse(ws, out _) && int.TryParse(hs, out _)
             ? (ws, hs) : ("0", "0");
         var scale = SelectedTag(RenderScaleCombo, "100");
-        var msaa = SelectedTag(MsaaCombo, "4");
+        var msaa = SelectedTag(MsaaCombo, "2");
         var mode = SelectedTag(DisplayModeCombo, "borderless");
         var fs = mode != "windowed";
         var borderless = mode == "borderless";
@@ -134,6 +136,8 @@ public partial class MainWindow
             ["crimson_display_hdr"] = WindowsHdrCheck.IsChecked == true ? "true" : "false",
             ["crimson_shift_hor_plus"] = HorPlusCheck.IsChecked == true ? "true" : "false",
             ["crimson_shift_skip_copyright_screen"] = SkipCopyrightCheck.IsChecked == true ? "true" : "false",
+            ["crimson_shift_skip_intro_fmv"] = SkipIntroFmvCheck.IsChecked == true ? "true" : "false",
+            ["crimson_shift_allow_fmv_skip"] = AllowFmvSkipCheck.IsChecked == true ? "true" : "false",
         };
         if (_hardwareInfo is { HasLosslessScaling: true })
         {
@@ -162,7 +166,7 @@ public partial class MainWindow
             "1920x1080" => "1080p", "2560x1440" => "1440p", "3840x2160" => "4K", _ => "Desktop native",
         };
         var scale = SelectedTag(RenderScaleCombo, "100");
-        var msaa = SelectedTag(MsaaCombo, "4");
+        var msaa = SelectedTag(MsaaCombo, "2");
         var upscaler = SelectedTag(UpscalerCombo, "bilinear").ToUpperInvariant();
         var fg = SelectedTag(FrameGenCombo, "off");
         var fps = SelectedTag(FpsLimitCombo, "0");
@@ -210,6 +214,9 @@ public partial class MainWindow
             SelectTag(FpsLimitCombo, "0");
             NativeAudioCheck.IsChecked = true;
             HorPlusCheck.IsChecked = true;
+            SkipCopyrightCheck.IsChecked = true;
+            SkipIntroFmvCheck.IsChecked = true;
+            AllowFmvSkipCheck.IsChecked = true;
         }
         finally { _loadingSettings = false; }
         UpdateResolutionLine();

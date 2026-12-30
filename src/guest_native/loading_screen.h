@@ -75,6 +75,10 @@ BootSplashFilterResult FilterBootSplashItems(std::vector<BootSplashItemDesc>& it
 bool DetectFmvSkipButtonEdge(uint16_t pad_buttons, bool key_skip_down, uint16_t& prev_pad_buttons,
                              bool& prev_key_skip_down);
 
+// Pure policy for CLoading::Update (0x8258EB10) state-1 per-frame countdown at *(this + 360).
+bool ShouldZeroLoadingCountdown(uint32_t state, uint32_t countdown, bool keep_minimum,
+                                bool priming_hold);
+
 #if !defined(CRIMSON_HOST_TEST_STANDALONE)
 void SetBootInputSystem(rex::input::InputSystem* input_system);
 void OnFmvOpened(uint32_t cwm_va, const std::string& path);

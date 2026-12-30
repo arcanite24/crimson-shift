@@ -15,6 +15,9 @@ param(
     [ValidateRange(1, 3600)]
     [int]$RenderTestTimeoutSeconds,
     [switch]$RecordSession,
+    [string]$ShaderPack,
+    [string]$CatalogPath,
+    [switch]$SkipShaderPreparation,
     [string[]]$GameArguments = @(),
     [string]$GameArgumentsJson,
     [switch]$Json,
@@ -67,6 +70,23 @@ if ($resolvedStateRoot.StartsWith($seedsDir, [StringComparison]::OrdinalIgnoreCa
 foreach ($sub in @('', 'cache', 'config', 'crashes', 'logs', 'reports', 'user')) {
     $dir = if ($sub) { Join-Path $resolvedStateRoot $sub } else { $resolvedStateRoot }
     [void](New-Item -ItemType Directory -Force -Path $dir)
+}
+
+# Prepare AOT fm4-artifacts.json shader pack receipt & persistent Vulkan pipeline cache directory
+# (matching horizon1-recomp/tools/launch-preview.ps1).
+$stagedNativeShaderPack = $null
+$stagedNativePipelineCache = $null
+if (-not $SkipShaderPreparation) {
+    $prepParams = @{
+        StateRoot  = $resolvedStateRoot
+        GameRoot   = $resolvedGameRoot
+        JsonEvents = [bool]$Json
+    }
+    if ($ShaderPack) { $prepParams['ShaderPack'] = $ShaderPack }
+    if ($CatalogPath) { $prepParams['CatalogPath'] = $CatalogPath }
+    & (Join-Path $PSScriptRoot 'prepare-fm4-shaders.ps1') @prepParams
+    $stagedNativeShaderPack = Join-Path $resolvedStateRoot 'cache/fm4-artifacts.json'
+    $stagedNativePipelineCache = Join-Path $resolvedStateRoot 'cache'
 }
 
 # Automatic non-destructive save backup before interactive launch
@@ -132,9 +152,11 @@ if ($RenderTestTimeoutSeconds) {
 
 if ($Json) {
     @{
-        executable = $executable
-        state_root = $resolvedStateRoot
-        exit_code  = $proc.ExitCode
+        executable        = $executable
+        state_root        = $resolvedStateRoot
+        shader_artifacts  = $stagedNativeShaderPack
+        pipeline_cache    = $stagedNativePipelineCache
+        exit_code         = $proc.ExitCode
     } | ConvertTo-Json -Compress
 }
 exit $proc.ExitCode

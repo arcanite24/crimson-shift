@@ -262,11 +262,21 @@ car_render_inner = { address = "0x82334DB0", confidence = "confirmed", source = 
 car_submit_wrapper = { address = "0x828FF098", confidence = "confirmed", source = "generated TU4 PPC (car 3D mesh submit wrapper, 83 lines -> calls 0x828EED98)" }
 car_submit_mesh = { address = "0x828EED98", confidence = "confirmed", source = "generated TU4 PPC (car 3D mesh/const submit, 532 lines -> calls 0x828EE7F0)" }
 car_submit_submesh = { address = "0x828EE7F0", confidence = "confirmed", source = "generated TU4 PPC (car 3D submesh submit, 74 lines)" }
-mirror_windshield_dispatch = { address = "0x828DE588", confidence = "confirmed", source = "generated TU4 PPC (mirror+windshield pass dispatcher, 56 lines, 0 direct callers; stores *(self+7656)=r4, calls 0x828DC0D0 + 0x828DBFE8, then 0x828D99F0 + 0x828D9D10)" }
-mirror_rt_reset = { address = "0x828DC0D0", confidence = "confirmed", source = "generated TU4 PPC (resets 4 mirror/windshield RT slots at self+7052, 51 lines; preserved under Stage 5 scene_cull)" }
-mirror_com_release = { address = "0x828DBFE8", confidence = "confirmed", source = "generated TU4 PPC (releases mirror/windshield COM refs at self+7408/+7412, 137 lines; preserved under Stage 5 scene_cull)" }
-mirror_render_pass = { address = "0x828D99F0", confidence = "confirmed", source = "generated TU4 PPC (rearview mirror 384x128 3D pass, 463 lines, 1,046 draws; elided in Stage 5 scene_cull)" }
-windshield_render_pass = { address = "0x828D9D10", confidence = "confirmed", source = "generated TU4 PPC (windshield 640x360 reflection pass, 260 lines; elided in Stage 5 scene_cull)" }
+mirror_windshield_dispatch = { address = "0x828DE588", confidence = "confirmed", source = "generated TU4 PPC (mirror+windshield pass setup dispatcher, 56 lines, 0 D3D draws; stores *(self+7656)=r4, calls 0x828DC0D0 + 0x828DBFE8, then 0x828D99F0 + 0x828D9D10; MUST NOT elide 0x828D9D10 after 0x828DBFE8 or Autovista sub_828D9EC8 derefs NULL *(self+7416))" }
+mirror_rt_reset = { address = "0x828DC0D0", confidence = "confirmed", source = "generated TU4 PPC (resets 4 mirror/windshield RT slots at self+7052, 51 lines)" }
+mirror_com_release = { address = "0x828DBFE8", confidence = "confirmed", source = "generated TU4 PPC (releases & nulls mirror/windshield COM refs at self+7408/+7412/+7416, 137 lines)" }
+mirror_render_pass = { address = "0x828D99F0", confidence = "confirmed", source = "generated TU4 PPC (rearview mirror 384x128 pass setup, 463 lines, 0 D3D draws; allocates +7408/+7412)" }
+windshield_render_pass = { address = "0x828D9D10", confidence = "confirmed", source = "generated TU4 PPC (windshield 640x360 reflection pass setup, 260 lines, 0 D3D draws; allocates +7416 required by sub_828D9EC8 in Autovista)" }
+showroom_pass_update = { address = "0x828D9EC8", confidence = "confirmed", source = "generated TU4 PPC + crash trace (called from 0x828E31C8 in 075_SHOWROOM_HOMESPACE; dereferences *(self+7416) at lr=0x828D9F50)" }
 particle_render_virtual = { address = "0x8236A7B0", confidence = "confirmed", source = "generated TU4 PPC (CParticlePresentation_Unified::Render, 4,136 lines, 0 direct callers, 2 vtables 0x82002810/0x82257408; elided in Stage 5 scene_cull after touching vfx_registry)" }
 raceline_render_wrapper = { address = "0x822B71E0", confidence = "confirmed", source = "generated TU4 PPC (CRaceLineRenderData::Render virtual wrapper, 150 lines, 0 direct callers -> calls 0x822F19A0)" }
 raceline_render_ribbon = { address = "0x822F19A0", confidence = "confirmed", source = "generated TU4 PPC (CRaceLineRenderData::Render ribbon submit, 2,429 lines; elided in Stage 5 scene_cull)" }
+
+# Slice R5: Verified TU4 Native LZX Block Decoders & CLoading::Update Countdown
+[symbols.lzx_and_loading_r5]
+lzx_decode_aligned = { address = "0x82C922F8", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (XDK aligned-offset LZX block decoder, 1072 B, fnv1a=0xA5ADD167D9A254F9, caller 0x82C92728, 12 KB XDK LZX state struct)" }
+lzx_decode_verbatim = { address = "0x82C91B90", confidence = "confirmed", source = "default_tu4.bin + generated TU4 PPC (XDK verbatim LZX block decoder, 896 B, fnv1a=0x0F7A76EEEE2216BB, caller 0x82C91F10, 17-bit double-refill path)" }
+lzx_aligned_caller = { address = "0x82C92728", confidence = "confirmed", source = "generated TU4 PPC (XDK LZX aligned block decoder caller)" }
+lzx_verbatim_caller = { address = "0x82C91F10", confidence = "confirmed", source = "generated TU4 PPC (XDK LZX verbatim block decoder caller)" }
+lzx_copy_mask = { address = "0x8220FCA0", confidence = "confirmed", source = "default_tu4.bin rodata (16-byte SIMD tail-copy select mask, 16x 0x11)" }
+loading_update = { address = "0x8258EB10", confidence = "confirmed", source = "generated TU4 PPC (CLoading::Update vt=0x820274D4 [2]; 7-state loading machine +352, state-1 per-frame countdown at +360 zeroed when !crimson_shift_loading_screen_minimum)" }

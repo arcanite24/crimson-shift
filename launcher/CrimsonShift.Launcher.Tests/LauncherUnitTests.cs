@@ -228,6 +228,23 @@ public sealed class LauncherUnitTests : IDisposable
         Assert.Equal("5", map["crimson_native_renderer_bypass_stage"]);
         Assert.Equal("900", map["crimson_wheel_rotation_deg"]);
         Assert.Equal("42", map["custom_flag"]);
+
+        // Verify Slice R5 Retail Pure defaults sync with C++ zero-CLI defaults.
+        var defaults = HardwareCheck.DefaultRetailPureSettings();
+        Assert.Equal("4", defaults["crimson_native_renderer_quality"]);
+        Assert.Equal("5", defaults["crimson_native_renderer_bypass_stage"]);
+        Assert.Equal("2", defaults["crimson_native_renderer_msaa"]);
+        Assert.Equal("true", defaults["crimson_shift_skip_copyright_screen"]);
+        Assert.Equal("true", defaults["crimson_shift_skip_intro_fmv"]);
+        Assert.Equal("true", defaults["crimson_shift_allow_fmv_skip"]);
+
+        var discreteHw = new HardwareInfo(
+            new GpuInfo("NVIDIA GeForce RTX 4080", true, 16UL << 30, (1u << 22) | (3u << 12), 0x10DE),
+            24, 12, false, null);
+        var rec = HardwareCheck.Recommend(discreteHw);
+        Assert.Equal("4", rec.QualityPreset);
+        Assert.Equal("5", rec.BypassStage);
+        Assert.Equal("2", rec.Msaa);
     }
 
     [Fact]

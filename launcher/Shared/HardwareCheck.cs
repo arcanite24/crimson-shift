@@ -39,6 +39,19 @@ public static class HardwareCheck
     public const int SteadySixtyCores = 4;
     public const int UltraLowCores = 2;
 
+    // Canonical Slice R5 Retail Pure zero-CLI defaults (synced with C++ REXCVAR defaults).
+    public static IReadOnlyDictionary<string, string> DefaultRetailPureSettings() =>
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["crimson_native_renderer"] = "\"native\"",
+            ["crimson_native_renderer_quality"] = "4",
+            ["crimson_native_renderer_bypass_stage"] = "5",
+            ["crimson_native_renderer_msaa"] = "2",
+            ["crimson_shift_skip_copyright_screen"] = "true",
+            ["crimson_shift_skip_intro_fmv"] = "true",
+            ["crimson_shift_allow_fmv_skip"] = "true",
+        };
+
     public static HardwareInfo Probe(string? configuredLsfgDll = null)
     {
         GpuInfo? gpu = null;
@@ -77,11 +90,11 @@ public static class HardwareCheck
             var ultra = discrete.DeviceLocalBytes >= (10UL << 30);
             var upscaler = discrete.VendorId == 0x10DE ? "dlss" : "bilinear";
             return new HardwareRecommendation(
-                QualityPreset: ultra ? "4" : "3",
+                QualityPreset: "4",
                 BypassStage: "5",
-                Msaa: ultra ? "4" : "2",
+                Msaa: "2",
                 Upscaler: upscaler,
-                Label: ultra ? "Retail Pure · Stage 5 (4K Ready)" : "Ultra · Stage 5",
+                Label: ultra ? "Retail Pure · Stage 5 (4K Ready)" : "Retail Pure · Stage 5",
                 Reason: "Discrete Vulkan 1.3 GPU with 6 GB+ VRAM detected.",
                 Warning: warning);
         }
@@ -113,7 +126,7 @@ public static class HardwareCheck
         return new HardwareRecommendation(
             QualityPreset: "4",
             BypassStage: "5",
-            Msaa: "4",
+            Msaa: "2",
             Upscaler: "bilinear",
             Label: "Retail Pure · Stage 5",
             Reason: "Faithful Forza Motorsport 4 TU4 look with Native ForzaTech Vulkan 1.3.",

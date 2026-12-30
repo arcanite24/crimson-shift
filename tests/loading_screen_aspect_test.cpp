@@ -126,6 +126,13 @@ void TestBootSplashFilterAndUniversalFmvSkipEdge() {
   CHECK(!DetectFmvSkipButtonEdge(0x0000u, false, prev_pad, prev_key));
   CHECK(DetectFmvSkipButtonEdge(0x0000u, true, prev_pad, prev_key));    // Esc/Enter/Space -> triggers!
   CHECK(!DetectFmvSkipButtonEdge(0x0000u, true, prev_pad, prev_key));   // held key -> no re-trigger
+
+  // CLoading::Update (0x8258EB10) state-1 countdown policy + negative controls.
+  CHECK(ShouldZeroLoadingCountdown(1u, 30u, false, false));
+  CHECK(!ShouldZeroLoadingCountdown(1u, 30u, true, false));   // NC1: keep_minimum=true preserves hold
+  CHECK(!ShouldZeroLoadingCountdown(1u, 30u, false, true));   // NC2: priming_hold preserves hold
+  CHECK(!ShouldZeroLoadingCountdown(2u, 30u, false, false));  // NC3: non-state-1 untouched
+  CHECK(!ShouldZeroLoadingCountdown(1u, 0u, false, false));   // NC4: already zero
 }
 
 }  // namespace

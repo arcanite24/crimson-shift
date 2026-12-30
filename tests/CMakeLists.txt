@@ -149,6 +149,14 @@ target_compile_definitions(loading_screen_aspect_test PRIVATE CRIMSON_HOST_TEST_
 target_include_directories(loading_screen_aspect_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
 add_test(NAME loading_screen_aspect_test COMMAND loading_screen_aspect_test)
 
+add_executable(lzx_decoder_tests
+    lzx_decoder_tests.cpp
+    "${CMAKE_SOURCE_DIR}/src/guest_native/lzx_decoder.cpp"
+)
+target_compile_definitions(lzx_decoder_tests PRIVATE CRIMSON_HOST_TEST_STANDALONE=1)
+target_include_directories(lzx_decoder_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+add_test(NAME lzx_decoder_tests COMMAND lzx_decoder_tests)
+
 add_executable(upscaler_motion_vectors_tests
     upscaler_motion_vectors_tests.cpp
 )

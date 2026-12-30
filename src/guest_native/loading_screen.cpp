@@ -72,6 +72,7 @@ REXCVAR_DEFINE_BOOL(crimson_shift_hor_plus, true, "Crimson Shift",
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 extern "C" {
+REX_FUNC(__imp__sub_8258EB10);  // CLoading::Update
 REX_FUNC(__imp__sub_8258EEA0);  // CLoadingDynamic::Update
 REX_FUNC(__imp__sub_82601050);  // CSplash::Update
 REX_FUNC(__imp__sub_82617698);  // CSplash::Input
@@ -86,6 +87,8 @@ REX_FUNC(__imp__sub_8246E538);  // CWaitMovie::SetState (vt[4])
 namespace crimson::guest_native {
 namespace {
 
+constexpr uint32_t kLoadingStateOffset = 352u;
+constexpr uint32_t kLoadingCountdownOffset = 360u;
 constexpr uint32_t kLoadingMinDurationOffset = 408u;
 constexpr uint32_t kLoadingActiveOffset = 416u;
 constexpr uint32_t kSplashStopwatchOffset = 472u;
@@ -353,6 +356,11 @@ bool DetectFmvSkipButtonEdge(uint16_t pad_buttons, bool key_skip_down, uint16_t&
   return pad_edge || key_edge;
 }
 
+bool ShouldZeroLoadingCountdown(uint32_t state, uint32_t countdown, bool keep_minimum,
+                                bool priming_hold) {
+  return !keep_minimum && !priming_hold && state == 1u && countdown > 0u;
+}
+
 #if !defined(CRIMSON_HOST_TEST_STANDALONE)
 void SetBootInputSystem(rex::input::InputSystem* input_system) {
   g_boot_input_system.store(input_system, std::memory_order_release);
@@ -421,6 +429,26 @@ bool PollUniversalFmvSkipEdge(uint32_t cwm_va) {
 
 #if !defined(CRIMSON_HOST_TEST_STANDALONE)
 extern "C" {
+
+// Verified TU4 hook: CLoading::Update (0x8258EB10, vt=0x820274D4 [2]).
+// State 1 (loc_8258ED24) holds on a per-frame countdown at *(this + 360) before unloading
+// HomeSpace. Zero it immediately when crimson_shift_loading_screen_minimum is false.
+REX_FUNC(sub_8258EB10) {
+  const uint32_t self = ctx.r3.u32;
+  if (self != 0u && base != nullptr) {
+    const uint32_t state = static_cast<uint32_t>(
+        *rex::memory::GuestPtr<rex::be_u32*>(base, self + crimson::guest_native::kLoadingStateOffset));
+    auto* countdown_ptr = rex::memory::GuestPtr<rex::be_u32*>(
+        base, self + crimson::guest_native::kLoadingCountdownOffset);
+    const uint32_t countdown = static_cast<uint32_t>(*countdown_ptr);
+    if (crimson::guest_native::ShouldZeroLoadingCountdown(
+            state, countdown, REXCVAR_GET(crimson_shift_loading_screen_minimum),
+            crimson::guest_native::g_priming_hold.load(std::memory_order_acquire))) {
+      *countdown_ptr = 0u;
+    }
+  }
+  __imp__sub_8258EB10(ctx, base);
+}
 
 // Verified TU4 hook: CLoadingDynamic::Update (0x8258EEA0, vt[2]).
 // Clears minimum loading screen hold timer (+408) when crimson_shift_loading_screen_minimum
