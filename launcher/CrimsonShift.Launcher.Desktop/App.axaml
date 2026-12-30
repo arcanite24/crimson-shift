@@ -1,0 +1,90 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="CrimsonShift.Launcher.Desktop.App"
+             RequestedThemeVariant="Dark">
+    <Application.Resources>
+        <!-- Crimson Shift racing-carbon & crimson palette -->
+        <SolidColorBrush x:Key="InkBrush" Color="#0D090B"/>
+        <SolidColorBrush x:Key="SurfaceBrush" Color="#161013"/>
+        <SolidColorBrush x:Key="RaisedBrush" Color="#21171B"/>
+        <SolidColorBrush x:Key="HoverBrush" Color="#2D1E24"/>
+        <SolidColorBrush x:Key="LineBrush" Color="#35232B"/>
+        <SolidColorBrush x:Key="LineStrongBrush" Color="#4D323D"/>
+        <SolidColorBrush x:Key="FogBrush" Color="#F5ECEE"/>
+        <SolidColorBrush x:Key="MutedBrush" Color="#B8A2AA"/>
+        <SolidColorBrush x:Key="FaintBrush" Color="#7E6770"/>
+        <SolidColorBrush x:Key="AccentBrush" Color="#E4425C"/>
+        <SolidColorBrush x:Key="AccentHoverBrush" Color="#FF647D"/>
+        <SolidColorBrush x:Key="GoldBrush" Color="#F5B841"/>
+        <SolidColorBrush x:Key="GreenBrush" Color="#5CD08A"/>
+        <SolidColorBrush x:Key="RedBrush" Color="#FF5964"/>
+        <LinearGradientBrush x:Key="HeroGradient" StartPoint="0%,0%" EndPoint="100%,100%">
+            <GradientStop Color="#4A1120" Offset="0"/>
+            <GradientStop Color="#210C13" Offset="0.48"/>
+            <GradientStop Color="#0D090B" Offset="1"/>
+        </LinearGradientBrush>
+    </Application.Resources>
+    <Application.Styles>
+        <FluentTheme/>
+        <Style Selector="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource FogBrush}"/>
+        </Style>
+        <Style Selector="Button.primary">
+            <Setter Property="Background" Value="{StaticResource AccentBrush}"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="FontSize" Value="18"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="34,16"/>
+            <Setter Property="MinWidth" Value="220"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        </Style>
+        <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource AccentHoverBrush}"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+        </Style>
+        <Style Selector="Button.primary:disabled /template/ ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource LineStrongBrush}"/>
+            <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+        </Style>
+        <Style Selector="Button.quiet">
+            <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource LineStrongBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="{StaticResource FogBrush}"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="20,12"/>
+            <Setter Property="FontSize" Value="13.5"/>
+        </Style>
+        <Style Selector="Button.quiet:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource HoverBrush}"/>
+            <Setter Property="Foreground" Value="{StaticResource FogBrush}"/>
+        </Style>
+        <Style Selector="Button.quiet:disabled /template/ ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource SurfaceBrush}"/>
+            <Setter Property="Foreground" Value="{StaticResource FaintBrush}"/>
+        </Style>
+        <Style Selector="Button.nav">
+            <Setter Property="Margin" Value="0,0,10,10"/>
+            <Setter Property="Padding" Value="18,11"/>
+        </Style>
+        <Style Selector="Button.nav.selected">
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+            <Setter Property="BorderThickness" Value="2"/>
+        </Style>
+        <Style Selector="Button.nav.selected /template/ ContentPresenter">
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+        </Style>
+        <Style Selector="Button.link">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource FogBrush}"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+        <Style Selector="Button.link:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource AccentHoverBrush}"/>
+        </Style>
+    </Application.Styles>
+</Application>

@@ -42,7 +42,14 @@ DEFAULT_SUITES: tuple[SuiteSpec, ...] = (
     SuiteSpec("suite_05_disc2_tracks", "visual_3d", "config/render-tests/parity/suite_05_disc2_tracks.fm4test", 0.14, 300),
     SuiteSpec("suite_06_dlc_porsche_launch", "visual_3d", "config/render-tests/parity/suite_06_dlc_porsche_launch.fm4test", 0.13, 300),
     SuiteSpec("suite_07_cockpit_gauges", "visual_3d", "config/render-tests/parity/suite_07_cockpit_gauges.fm4test", 0.13, 300),
-    SuiteSpec("suite_08_hud_rivals", "hud", "config/render-tests/parity/suite_08_hud_rivals.fm4test", 1.00, 300),
+    SuiteSpec(
+        "suite_08_hud_rivals",
+        "hud",
+        "config/render-tests/parity/suite_08_hud_rivals.fm4test",
+        1.00,
+        300,
+        ("--crimson_ui4_passive_capture=true",),
+    ),
 )
 
 

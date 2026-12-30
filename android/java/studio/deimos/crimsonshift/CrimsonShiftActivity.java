@@ -1,12 +1,17 @@
 package studio.deimos.crimsonshift;
 
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
@@ -24,9 +29,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLControllerManager;
@@ -34,13 +41,17 @@ import org.libsdl.app.SDLControllerManager;
 /**
  * Crimson Shift (Forza Motorsport 4 TU4) SDL3 Android Activity.
  *
- * Hosts Native ForzaTech Vulkan 1.3 (Stage 4, 1080p SGSR2 75%, Medium, 1x MSAA, 60 fps)
- * and Native Audio on arm64-v8a handhelds (including Odin 2 Portal / Adreno 7xx-8xx with
- * bundled Mesa Turnip Gen8 v37).
+ * Hosts Native ForzaTech Vulkan 1.3 with locked-60 fps Android hardware preset defaults
+ * (SGSR2 75% · Medium · Stage 5 · 1x MSAA · 60 fps · Native Audio), bundled Mesa Turnip
+ * driver selector (turnip-shift-v1 / turnip-gen8-v37 / system Adreno), immersive fullscreen
+ * WindowInsetsController, clamped analog joystick forwarding, and Return-to-Launcher / Exit
+ * integration from the in-game menu.
  */
 public class CrimsonShiftActivity extends SDLActivity {
     private static final String TAG = "CrimsonShift";
+    private static final int REQUEST_GPU_DRIVER_ZIP = 0x4354;
     static final String ARGUMENTS_FILE = "user/config/android-arguments.txt";
+
     private File base;
     private File driversDir;
     private boolean returnToLauncherOnFinish;
@@ -52,10 +63,10 @@ public class CrimsonShiftActivity extends SDLActivity {
         driversDir = new File(base, "user/drivers");
         setDefaultEnvironment("REX_ANDROID_DRIVERS_DIR", driversDir.getAbsolutePath());
         installBundledDrivers();
-        String adreno = adrenoModel();
+        String adreno = LauncherConfig.detectAdrenoModel();
         if (adreno != null) {
             setDefaultEnvironment("CRIMSON_SHIFT_ADRENO_MODEL", adreno);
-            String recommended = recommendedDriver(adreno);
+            String recommended = LauncherConfig.recommendedDriverStatic(adreno, driversDir);
             if (recommended != null) {
                 setDefaultEnvironment("REX_ANDROID_RECOMMENDED_DRIVER", recommended);
             }
@@ -81,6 +92,7 @@ public class CrimsonShiftActivity extends SDLActivity {
                 }
             }
         }
+        recordDisplayEnvironment();
         super.onCreate(savedInstanceState);
         SDLActivity.setWindowStyle(true);
         applyImmersiveFullscreen();
@@ -91,10 +103,13 @@ public class CrimsonShiftActivity extends SDLActivity {
             }
         });
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (intent != null && intent.getBooleanExtra("show_when_locked", false)) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
         if (!new File(base, SetupActivity.GAME_FILE).isFile()) {
-            Toast.makeText(this, "Crimson Shift: Disc 1 game files are missing. Open the app launcher "
-                    + "to install Disc 1, Disc 2, TU v4, and DLC into "
-                    + new File(base, "game").getAbsolutePath() + ".", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Crimson Shift: FM4 Disc 1 files are missing. Open the launcher "
+                    + "to import Disc 1, Disc 2, TU v4, and DLC.", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -105,6 +120,7 @@ public class CrimsonShiftActivity extends SDLActivity {
         if (relaunch) {
             Intent launcher = new Intent(this, SetupActivity.class);
             launcher.setAction(SetupActivity.SETUP_ACTION);
+            launcher.putExtra("setup", true);
             launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             startActivity(launcher);
         }
@@ -171,6 +187,19 @@ public class CrimsonShiftActivity extends SDLActivity {
         }
     }
 
+    private void recordDisplayEnvironment() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        Display display = getDisplay();
+        if (display == null) return;
+        Display.Mode mode = display.getMode();
+        setEnvironment("REX_ANDROID_DISPLAY_DIAGNOSTICS", String.format(Locale.ROOT,
+                "%s / Android %s; display=%d mode=%d %dx%d@%.2f rotation=%d; brightness=%d",
+                Build.MODEL, Build.VERSION.RELEASE, display.getDisplayId(), mode.getModeId(),
+                mode.getPhysicalWidth(), mode.getPhysicalHeight(), mode.getRefreshRate(),
+                display.getRotation(),
+                Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, -1)));
+    }
+
     // Clamp joystick motion events directly through SDLControllerManager so Android
     // handhelds never double-deliver or clip analog stick axes.
     @Override
@@ -210,9 +239,17 @@ public class CrimsonShiftActivity extends SDLActivity {
                 return true;
             }
         } catch (IOException ignored) {
-            // Unreadable: let libraries load.
         }
         return true;
+    }
+
+    @SuppressWarnings("deprecation")
+    private File syncFolder() {
+        File[] media = getExternalMediaDirs();
+        if (media == null || media.length == 0 || media[0] == null) return null;
+        File sync = new File(media[0], "sync");
+        if (!sync.isDirectory() && !sync.mkdirs()) return null;
+        return sync;
     }
 
     @Override
@@ -228,15 +265,28 @@ public class CrimsonShiftActivity extends SDLActivity {
         arguments.add("--gpu_backend=vulkan");
         arguments.add("--xam_xstudio_request_unsupported=true");
         arguments.add("--gpu_read_pointer_publish_dwords=1024");
-        // Mobile handheld 60 fps defaults (hw.is_mobile = true: 1080p SGSR2 75% Stage 4 Medium 1x MSAA).
-        arguments.add("--crimson_native_renderer=native");
-        arguments.add("--crimson_native_renderer_bypass_stage=4");
-        arguments.add("--crimson_native_renderer_quality=2");
-        arguments.add("--crimson_native_renderer_msaa=1");
-        arguments.add("--crimson_native_render_scale_pct=75");
-        arguments.add("--crimson_upscaler=sgsr2");
-        arguments.add("--host_present_fps_limit=60");
-        arguments.add("--crimson_native_audio=true");
+        File sync = syncFolder();
+        if (sync != null) {
+            arguments.add("--crimson_save_sync_folder=" + sync.getAbsolutePath());
+        }
+
+        // 60 fps Android hardware preset defaults (SGSR2 75% · Medium · Stage 5 · 1x MSAA).
+        // Settings written by ConsoleSettingsView into user/config/crimson_shift.toml override these.
+        LauncherConfig cfg = new LauncherConfig(base);
+        cfg.ensureInitialized();
+        arguments.add("--crimson_native_renderer=" + cfg.get("crimson_native_renderer", "native"));
+        arguments.add("--crimson_native_renderer_bypass_stage=" + cfg.get("crimson_native_renderer_bypass_stage", "5"));
+        arguments.add("--crimson_native_renderer_quality=" + cfg.get("crimson_native_renderer_quality", "1"));
+        arguments.add("--crimson_native_renderer_msaa=" + cfg.get("crimson_native_renderer_msaa", "1"));
+        arguments.add("--crimson_native_render_scale_pct=" + cfg.get("crimson_native_render_scale_pct", "75"));
+        arguments.add("--present_effect=" + cfg.get("present_effect", "sgsr2"));
+        arguments.add("--host_present_fps_limit=" + cfg.get("host_present_fps_limit", "60"));
+        arguments.add("--crimson_native_audio=" + cfg.get("crimson_native_audio", "true"));
+        String driver = cfg.getOrDefault("android_gpu_driver", "auto");
+        if (!"auto".equalsIgnoreCase(driver)) {
+            arguments.add("--android_gpu_driver=" + driver);
+        }
+
         File file = new File(base, ARGUMENTS_FILE);
         if (file.isFile()) {
             try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
@@ -254,7 +304,7 @@ public class CrimsonShiftActivity extends SDLActivity {
     }
 
     static List<String> lastOfEach(List<String> arguments) {
-        java.util.LinkedHashMap<String, String> byName = new java.util.LinkedHashMap<>();
+        LinkedHashMap<String, String> byName = new LinkedHashMap<>();
         List<String> others = new ArrayList<>();
         for (String argument : arguments) {
             int equals = argument.indexOf('=');
@@ -271,35 +321,125 @@ public class CrimsonShiftActivity extends SDLActivity {
         return result;
     }
 
-    private static String adrenoModel() {
-        try (BufferedReader reader = new BufferedReader(
-                new FileReader("/sys/class/kgsl/kgsl-3d0/gpu_model"))) {
-            String line = reader.readLine();
-            Matcher match = line != null ? Pattern.compile("Adreno(\\d{3})").matcher(line) : null;
-            if (match != null && match.find()) {
-                return match.group(1);
+    // In-game menu hook: returns cleanly to the console-style SetupActivity launcher.
+    public void returnToLauncher() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                returnToLauncherOnFinish = false;
+                Intent launcher = new Intent(CrimsonShiftActivity.this, SetupActivity.class);
+                launcher.setAction(SetupActivity.SETUP_ACTION);
+                launcher.putExtra("setup", true);
+                launcher.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(launcher);
+                finish();
+                getWindow().getDecorView().postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        android.os.Process.killProcess(android.os.Process.myPid());
+                    }
+                }, 250);
             }
-        } catch (IOException ignored) {
-            // Fall through to SOC_MODEL lookup.
-        }
-        if (Build.VERSION.SDK_INT >= 31) {
-            switch (Build.SOC_MODEL) {
-                case "SM8450": case "SM8475": return "730";
-                case "SM8550": case "QCS8550": return "740";
-                case "SM8635": return "735";
-                case "SM8650": return "750";
-                case "SM7475": return "725";
-                case "SM7550": return "720";
-                case "SM7675": return "732";
-                case "SM8750": return "830";
-                default: break;
-            }
-        }
-        return null;
+        });
     }
 
-    private static String recommendedDriver(String adreno) {
-        return adreno.startsWith("7") || adreno.startsWith("8") ? "turnip-gen8-v37" : null;
+    // In-game menu hook: exits Crimson Shift cleanly and removes task from Recents.
+    public void exitApp() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                returnToLauncherOnFinish = false;
+                finishAndRemoveTask();
+                getWindow().getDecorView().postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        android.os.Process.killProcess(android.os.Process.myPid());
+                    }
+                }, 250);
+            }
+        });
+    }
+
+    // In-game menu hook: imports a custom Mesa Turnip / AdrenoTools driver .zip into user/drivers/.
+    public void importGpuDriver() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+                        "application/zip", "application/x-zip-compressed", "application/octet-stream"});
+                try {
+                    startActivityForResult(intent, REQUEST_GPU_DRIVER_ZIP);
+                } catch (Exception error) {
+                    Log.e(TAG, "no document picker", error);
+                    toast("No file picker available on this device");
+                }
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQUEST_GPU_DRIVER_ZIP) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String message;
+                try {
+                    message = "GPU driver " + unpackDriver(uri) + " imported. Select it in Graphics settings.";
+                } catch (IOException error) {
+                    Log.e(TAG, "GPU driver import failed", error);
+                    message = "GPU driver import failed: " + error.getMessage();
+                }
+                toast(message);
+            }
+        }, "GpuDriverImport").start();
+    }
+
+    private String unpackDriver(Uri uri) throws IOException {
+        String display = "driver";
+        try (Cursor cursor = getContentResolver().query(uri,
+                new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                display = cursor.getString(0);
+            }
+        }
+        String name = display.replaceAll("(?i)\\.zip$", "")
+                .replaceAll("[^A-Za-z0-9._-]+", "-").toLowerCase(Locale.ROOT);
+        if (name.isEmpty() || name.startsWith(".")) name = "driver";
+        File folder = new File(driversDir, name);
+        File staging = new File(driversDir, "." + name + ".importing");
+        deleteTree(staging);
+        staging.mkdirs();
+        boolean foundLibrary = false;
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             ZipInputStream zip = new ZipInputStream(in)) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
+                if (entry.isDirectory()) continue;
+                String file = new File(entry.getName()).getName();
+                if (file.isEmpty() || file.startsWith(".")) continue;
+                foundLibrary |= file.endsWith(".so");
+                try (OutputStream out = new FileOutputStream(new File(staging, file))) {
+                    copy(zip, out);
+                }
+            }
+        }
+        if (!foundLibrary) {
+            deleteTree(staging);
+            throw new IOException("zip holds no Vulkan driver library (.so)");
+        }
+        deleteTree(folder);
+        if (!staging.renameTo(folder)) {
+            throw new IOException("cannot install driver into " + folder);
+        }
+        return name;
     }
 
     private void installBundledDrivers() {
@@ -329,6 +469,23 @@ public class CrimsonShiftActivity extends SDLActivity {
         } catch (IOException error) {
             Log.w(TAG, "bundled GPU drivers not installed", error);
         }
+    }
+
+    private static void deleteTree(File file) {
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) deleteTree(child);
+        }
+        file.delete();
+    }
+
+    private void toast(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(CrimsonShiftActivity.this, text, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private static void copy(InputStream in, OutputStream out) throws IOException {

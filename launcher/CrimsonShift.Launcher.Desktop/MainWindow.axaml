@@ -1,0 +1,455 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="CrimsonShift.Launcher.Desktop.MainWindow"
+        Title="Crimson Shift — Forza Motorsport 4" Width="1180" Height="780" MinWidth="780" MinHeight="580"
+        WindowStartupLocation="CenterScreen" Background="{StaticResource InkBrush}"
+        DragDrop.AllowDrop="True">
+    <Grid RowDefinitions="64,*,48">
+        <!-- Racing-carbon & crimson apex circuit backdrop -->
+        <Grid Grid.RowSpan="2" ClipToBounds="True">
+            <Border Background="{StaticResource HeroGradient}"/>
+            <Path VerticalAlignment="Bottom" Height="165" Stretch="Fill" Opacity="0.55"
+                  Data="M0,165 L0,118 C180,82 360,132 560,76 C760,20 960,84 1180,44 L1180,165 Z">
+                <Path.Fill>
+                    <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#5E1629" Offset="0"/>
+                        <GradientStop Color="#0D090B" Offset="1"/>
+                    </LinearGradientBrush>
+                </Path.Fill>
+            </Path>
+            <Path VerticalAlignment="Bottom" Height="96" Stretch="Fill" Opacity="0.92"
+                  Data="M0,96 L0,68 C220,40 420,76 660,38 C860,8 1020,52 1180,28 L1180,96 Z">
+                <Path.Fill>
+                    <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                        <GradientStop Color="#3A0E1A" Offset="0"/>
+                        <GradientStop Color="#0D090B" Offset="1"/>
+                    </LinearGradientBrush>
+                </Path.Fill>
+            </Path>
+        </Grid>
+
+        <!-- Header wordmark -->
+        <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="32,0,0,0" Spacing="10">
+            <Border Width="10" Height="22" CornerRadius="3" Background="{StaticResource AccentBrush}"/>
+            <TextBlock Text="CRIMSON SHIFT" FontSize="19" FontWeight="Bold" LetterSpacing="2" VerticalAlignment="Center"/>
+            <TextBlock Text="FORZA MOTORSPORT 4 · TU4" FontSize="11.5" Foreground="{StaticResource MutedBrush}"
+                       LetterSpacing="1.5" VerticalAlignment="Center" Margin="4,2,0,0"/>
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" x:Name="BodyScroll" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="64,28,64,40" MaxWidth="920" HorizontalAlignment="Left" Spacing="0">
+                <TextBlock x:Name="Headline" Text="Set up Forza Motorsport 4" FontSize="44" FontWeight="Bold"
+                           TextWrapping="Wrap"/>
+                <TextBlock x:Name="Subhead" Margin="0,10,0,0" FontSize="15.5" TextWrapping="Wrap"
+                           Foreground="{StaticResource MutedBrush}"
+                           Text="1-Click import for USA Retail 1.0 Disc 1, Disc 2, Title Update v4, and Marketplace DLC. Prebuilt binaries — zero compilers required."/>
+
+                <!-- 1-Click Easy-Install Setup Card -->
+                <Border x:Name="SetupPanel" Margin="0,24,0,0" Padding="26,22" CornerRadius="14"
+                        Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                        BorderThickness="1">
+                    <StackPanel Spacing="14">
+                        <StackPanel>
+                            <TextBlock x:Name="Disc1Text"
+                                       Text="1. Disc 1 (Play Disc — USA 1.0, TitleID 4D530910, MediaID 26FF1101) — required"
+                                       FontSize="14.5" TextWrapping="Wrap"/>
+                            <TextBlock Text="Drop your Disc 1 ISO, extracted folder, or a parent folder holding Disc 1 + Disc 2 + TU v4 + DLC."
+                                       Margin="0,3,0,0" FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <WrapPanel>
+                            <Button x:Name="BrowseDisc1Button" Classes="quiet" Content="Choose Disc 1 ISO"
+                                    Click="BrowseDisc1_Click" Margin="0,0,10,0"/>
+                            <Button x:Name="BrowseAllFolderButton" Classes="quiet" Content="Auto-Scan Folder (Disc 1 + 2 + TU4 + DLC)"
+                                    Click="BrowseAllFolder_Click"/>
+                        </WrapPanel>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}"/>
+
+                        <StackPanel>
+                            <TextBlock x:Name="Tu4Text"
+                                       Text="2. Title Update v4 (tu00000008_00000000) — required"
+                                       FontSize="14.5" TextWrapping="Wrap"/>
+                            <TextBlock Text="Verified by SHA-256. Auto-detected if placed in the same folder as Disc 1."
+                                       Margin="0,3,0,0" FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <WrapPanel>
+                            <Button x:Name="BrowseTu4Button" Classes="quiet" Content="Choose TU v4 STFS / ZIP"
+                                    Click="BrowseTu4_Click" Margin="0,0,10,0"/>
+                            <Button x:Name="BrowseTu4FolderButton" Classes="quiet" Content="Choose TU v4 Folder"
+                                    Click="BrowseTu4Folder_Click"/>
+                        </WrapPanel>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}"/>
+
+                        <StackPanel>
+                            <TextBlock x:Name="Disc2Text"
+                                       Text="3. Disc 2 (Content Disc — MediaID 0F5C87F9) &amp; Marketplace DLC — optional"
+                                       FontSize="14.5" TextWrapping="Wrap"/>
+                            <TextBlock Text="Adds 4 Disc 2 car packs and up to 16+ verified FM4 Marketplace DLC packages (Avatar Awards automatically skipped)."
+                                       Margin="0,3,0,0" FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <WrapPanel>
+                            <Button x:Name="BrowseDisc2Button" Classes="quiet" Content="Choose Disc 2 ISO"
+                                    Click="BrowseDisc2_Click" Margin="0,0,10,0"/>
+                            <Button x:Name="BrowseDlcDirButton" Classes="quiet" Content="Choose DLC Folder"
+                                    Click="BrowseDlcDir_Click"/>
+                        </WrapPanel>
+
+                        <CheckBox x:Name="OwnershipCheck" AutomationProperties.Name="I own this copy"
+                                  IsCheckedChanged="Ownership_Changed">
+                            <TextBlock Text="I own these Forza Motorsport 4 discs and content packages and dumped them myself."
+                                       TextWrapping="Wrap"/>
+                        </CheckBox>
+
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" x:Name="ChooseInstallRootButton" Classes="link"
+                                    Content="Change folder" IsVisible="False" Click="ChooseInstallRoot_Click"/>
+                            <TextBlock x:Name="InstallText" FontSize="12" Foreground="{StaticResource FaintBrush}"
+                                       TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Primary CTA Row -->
+                <WrapPanel Margin="0,24,0,0">
+                    <Button x:Name="PrimaryButton" Classes="primary" Content="Install and Play"
+                            Click="Primary_Click" IsEnabled="False" Margin="0,0,14,10"/>
+                </WrapPanel>
+
+                <!-- Feature Navigation Panels -->
+                <WrapPanel x:Name="NavPanel" IsVisible="False" Margin="0,6,0,0">
+                    <Button x:Name="SettingsButton" Classes="quiet nav" Content="Display &amp; Graphics" Click="SettingsButton_Click"/>
+                    <Button x:Name="WheelButton" Classes="quiet nav" Content="Wheel &amp; FFB" Click="WheelButton_Click"/>
+                    <Button x:Name="ContentButton" Classes="quiet nav" Content="Disc 2 &amp; DLC" Click="ContentButton_Click"/>
+                    <Button x:Name="SavesButton" Classes="quiet nav" Content="Saves &amp; Sync" Click="SavesButton_Click"/>
+                    <Button x:Name="AndroidButton" Classes="quiet nav" Content="Android Wi-Fi / QR" Click="AndroidButton_Click"/>
+                </WrapPanel>
+
+                <TextBlock x:Name="StatusText" Margin="0,10,0,0" FontSize="13" TextWrapping="Wrap"
+                           Foreground="{StaticResource MutedBrush}"/>
+
+                <!-- Unified Display, Graphics, Upscaler & Frame Generation Panel (Wave P5 F6 parity) -->
+                <Border x:Name="SettingsPanel" IsVisible="False" Margin="0,18,0,0" Padding="24,20"
+                        CornerRadius="14" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                    <StackPanel Spacing="14">
+                        <Grid ColumnDefinitions="*,16,*,16,*" RowDefinitions="Auto,Auto,12,Auto,Auto,12,Auto,Auto">
+                            <TextBlock Text="Renderer" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="1" x:Name="RendererCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="0"
+                                      SelectionChanged="GraphicsChoice_Changed">
+                                <ComboBoxItem Tag="native">Native ForzaTech (Vulkan 1.3)</ComboBoxItem>
+                                <ComboBoxItem Tag="xenos">Xenos (Compatibility)</ComboBoxItem>
+                            </ComboBox>
+
+                            <TextBlock Grid.Column="2" Text="Bypass Stage" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="1" Grid.Column="2" x:Name="BypassStageCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="0"
+                                      SelectionChanged="GraphicsChoice_Changed">
+                                <ComboBoxItem Tag="5">Stage 5 (Full Zero-Xenos)</ComboBoxItem>
+                                <ComboBoxItem Tag="4">Stage 4 (Race Zero-Xenos)</ComboBoxItem>
+                                <ComboBoxItem Tag="3">Stage 3 (Hybrid)</ComboBoxItem>
+                            </ComboBox>
+
+                            <TextBlock Grid.Column="4" Text="Quality Preset" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="1" Grid.Column="4" x:Name="QualityCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="0"
+                                      SelectionChanged="GraphicsChoice_Changed">
+                                <ComboBoxItem Tag="4">Retail Pure (Default)</ComboBoxItem>
+                                <ComboBoxItem Tag="3">Ultra</ComboBoxItem>
+                                <ComboBoxItem Tag="2">High</ComboBoxItem>
+                                <ComboBoxItem Tag="1">Medium</ComboBoxItem>
+                                <ComboBoxItem Tag="0">Low</ComboBoxItem>
+                                <ComboBoxItem Tag="6">Next-Gen</ComboBoxItem>
+                            </ComboBox>
+
+                            <TextBlock Grid.Row="3" Text="Target Resolution" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="4" x:Name="TargetResCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="0"
+                                      SelectionChanged="GraphicsChoice_Changed">
+                                <ComboBoxItem Tag="desktop">Desktop Native</ComboBoxItem>
+                                <ComboBoxItem Tag="1920x1080">1080p (1920 × 1080)</ComboBoxItem>
+                                <ComboBoxItem Tag="2560x1440">1440p (2560 × 1440)</ComboBoxItem>
+                                <ComboBoxItem Tag="3840x2160">4K (3840 × 2160)</ComboBoxItem>
+                            </ComboBox>
+
+                            <TextBlock Grid.Row="3" Grid.Column="2" Text="Render Scale &amp; MSAA" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <Grid Grid.Row="4" Grid.Column="2" ColumnDefinitions="*,8,*" Margin="0,6,0,0">
+                                <ComboBox x:Name="RenderScaleCombo" HorizontalAlignment="Stretch" SelectedIndex="4"
+                                          SelectionChanged="GraphicsChoice_Changed">
+                                    <ComboBoxItem Tag="50">50%</ComboBoxItem>
+                                    <ComboBoxItem Tag="67">67%</ComboBoxItem>
+                                    <ComboBoxItem Tag="75">75%</ComboBoxItem>
+                                    <ComboBoxItem Tag="85">85%</ComboBoxItem>
+                                    <ComboBoxItem Tag="100">100%</ComboBoxItem>
+                                    <ComboBoxItem Tag="125">125%</ComboBoxItem>
+                                    <ComboBoxItem Tag="150">150%</ComboBoxItem>
+                                </ComboBox>
+                                <ComboBox Grid.Column="2" x:Name="MsaaCombo" HorizontalAlignment="Stretch" SelectedIndex="2"
+                                          SelectionChanged="GraphicsChoice_Changed">
+                                    <ComboBoxItem Tag="1">1x MSAA</ComboBoxItem>
+                                    <ComboBoxItem Tag="2">2x MSAA</ComboBoxItem>
+                                    <ComboBoxItem Tag="4">4x MSAA</ComboBoxItem>
+                                </ComboBox>
+                            </Grid>
+
+                            <TextBlock Grid.Row="3" Grid.Column="4" Text="Display Mode &amp; VSync" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <Grid Grid.Row="4" Grid.Column="4" ColumnDefinitions="*,8,*" Margin="0,6,0,0">
+                                <ComboBox x:Name="DisplayModeCombo" HorizontalAlignment="Stretch" SelectedIndex="0"
+                                          SelectionChanged="GraphicsChoice_Changed">
+                                    <ComboBoxItem Tag="borderless">Borderless</ComboBoxItem>
+                                    <ComboBoxItem Tag="fullscreen">Fullscreen</ComboBoxItem>
+                                    <ComboBoxItem Tag="windowed">Windowed</ComboBoxItem>
+                                </ComboBox>
+                                <ComboBox Grid.Column="2" x:Name="VsyncModeCombo" HorizontalAlignment="Stretch" SelectedIndex="0"
+                                          SelectionChanged="GraphicsChoice_Changed">
+                                    <ComboBoxItem Tag="off">VSync Off</ComboBoxItem>
+                                    <ComboBoxItem Tag="on">FIFO</ComboBoxItem>
+                                    <ComboBoxItem Tag="mailbox">Mailbox</ComboBoxItem>
+                                    <ComboBoxItem Tag="adaptive">Adaptive</ComboBoxItem>
+                                </ComboBox>
+                            </Grid>
+
+                            <TextBlock Grid.Row="6" Text="Upscaler" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="7" x:Name="UpscalerCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="0"
+                                      SelectionChanged="GraphicsChoice_Changed">
+                                <ComboBoxItem Tag="bilinear">Bilinear (Native)</ComboBoxItem>
+                                <ComboBoxItem Tag="cas">CAS</ComboBoxItem>
+                                <ComboBoxItem Tag="fsr">FSR 1</ComboBoxItem>
+                                <ComboBoxItem Tag="sgsr2">SGSR 2</ComboBoxItem>
+                                <ComboBoxItem Tag="fsr2">FSR 2</ComboBoxItem>
+                                <ComboBoxItem Tag="fsr3">FSR 3</ComboBoxItem>
+                                <ComboBoxItem Tag="dlss">DLSS</ComboBoxItem>
+                                <ComboBoxItem Tag="xess">XeSS</ComboBoxItem>
+                                <ComboBoxItem Tag="taa">Native TAA</ComboBoxItem>
+                            </ComboBox>
+
+                            <TextBlock Grid.Row="6" Grid.Column="2" Text="Frame Generation" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="7" Grid.Column="2" x:Name="FrameGenCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="0"
+                                      SelectionChanged="GraphicsChoice_Changed"/>
+
+                            <TextBlock Grid.Row="6" Grid.Column="4" Text="FPS Limit" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="7" Grid.Column="4" x:Name="FpsLimitCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="0"
+                                      SelectionChanged="GraphicsChoice_Changed">
+                                <ComboBoxItem Tag="0">Uncapped</ComboBoxItem>
+                                <ComboBoxItem Tag="30">30 FPS</ComboBoxItem>
+                                <ComboBoxItem Tag="60">60 FPS</ComboBoxItem>
+                                <ComboBoxItem Tag="120">120 FPS</ComboBoxItem>
+                                <ComboBoxItem Tag="144">144 FPS</ComboBoxItem>
+                                <ComboBoxItem Tag="240">240 FPS</ComboBoxItem>
+                            </ComboBox>
+                        </Grid>
+
+                        <TextBlock x:Name="ResolutionLineText" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
+
+                        <WrapPanel>
+                            <CheckBox x:Name="NativeAudioCheck" Content="Native ForzaTech Audio (FMOD)" IsChecked="True" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="WindowsHdrCheck" Content="Windows HDR" IsChecked="False" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="HorPlusCheck" Content="Non-16:9 Hor+ FOV" IsChecked="True" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="SkipCopyrightCheck" Content="Skip Copyright Splash" IsChecked="True" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="LsfgPerfCheck" Content="LSFG Performance Mode" IsVisible="False" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="LsfgFp16Check" Content="LSFG FP16 Shaders" IsVisible="False" Margin="0,0,18,6"/>
+                        </WrapPanel>
+
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" x:Name="UseRecommendedButton" Classes="quiet"
+                                    Content="Use Recommended" VerticalAlignment="Center" Margin="16,0,0,0"
+                                    Click="UseRecommended_Click"/>
+                            <StackPanel>
+                                <TextBlock x:Name="HardwareText" FontSize="12.5" TextWrapping="Wrap"
+                                           Foreground="{StaticResource MutedBrush}" Text="Probing GPU &amp; Steam Lossless Scaling…"/>
+                                <TextBlock x:Name="RecommendationText" Margin="0,2,0,0" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{StaticResource FaintBrush}"/>
+                                <TextBlock x:Name="HardwareWarningText" Margin="0,4,0,0" FontSize="12.5" TextWrapping="Wrap"
+                                           Foreground="{StaticResource GoldBrush}" IsVisible="False"/>
+                                <Button x:Name="DriverPageButton" Classes="link" Margin="-8,2,0,0" IsVisible="False"
+                                        Content="Open GPU driver download page" Click="DriverPage_Click"/>
+                            </StackPanel>
+                        </DockPanel>
+
+                        <TextBlock x:Name="GraphicsStatusText" TextWrapping="Wrap" FontSize="12.5"
+                                   Foreground="{StaticResource MutedBrush}"
+                                   Text="All granular ABI v30 graphics &amp; audio sliders are also available in-game via F6."/>
+                        <WrapPanel>
+                            <Button Classes="quiet" Content="Save" MinWidth="96" Click="SaveGraphics_Click" Margin="0,0,10,6"/>
+                            <Button Classes="quiet" Content="Cancel" Click="ClosePanel_Click" Margin="0,0,10,6"/>
+                            <Button Classes="link" Content="Reset to defaults" Click="ResetGraphics_Click" Margin="0,0,6,6"/>
+                            <Button Classes="link" Content="Restore backup" Click="RestoreGraphics_Click" Margin="0,0,0,6"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Wheel, FFB & Telemetry Tuner Panel -->
+                <Border x:Name="WheelPanel" IsVisible="False" Margin="0,18,0,0" Padding="24,20"
+                        CornerRadius="14" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                    <StackPanel Spacing="14">
+                        <TextBlock Text="360 Hz Direct-Drive Wheel, FFB &amp; Telemetry" FontSize="16" FontWeight="SemiBold"/>
+                        <Grid ColumnDefinitions="*,16,*,16,*" RowDefinitions="Auto,Auto,12,Auto,Auto">
+                            <TextBlock Text="Wheel Rotation" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="1" x:Name="WheelRotationCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="4">
+                                <ComboBoxItem Tag="180">180°</ComboBoxItem>
+                                <ComboBoxItem Tag="270">270°</ComboBoxItem>
+                                <ComboBoxItem Tag="360">360°</ComboBoxItem>
+                                <ComboBoxItem Tag="540">540°</ComboBoxItem>
+                                <ComboBoxItem Tag="900">900° (Default)</ComboBoxItem>
+                                <ComboBoxItem Tag="1080">1080°</ComboBoxItem>
+                            </ComboBox>
+
+                            <TextBlock Grid.Column="2" x:Name="FfbGainLabel" Text="FFB Gain (100%)" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <Slider Grid.Row="1" Grid.Column="2" x:Name="FfbGainSlider" Minimum="0" Maximum="200" Value="100"
+                                    TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="WheelSlider_Changed" Margin="0,6,0,0"/>
+
+                            <TextBlock Grid.Column="4" x:Name="FfbDamperLabel" Text="FFB Damper (15%)" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <Slider Grid.Row="1" Grid.Column="4" x:Name="FfbDamperSlider" Minimum="0" Maximum="100" Value="15"
+                                    TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="WheelSlider_Changed" Margin="0,6,0,0"/>
+
+                            <TextBlock Grid.Row="3" Text="Head-Tracking Invert" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="4" x:Name="HeadTrackInvertCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="0">
+                                <ComboBoxItem Tag="">None</ComboBoxItem>
+                                <ComboBoxItem Tag="yaw">Yaw</ComboBoxItem>
+                                <ComboBoxItem Tag="pitch">Pitch</ComboBoxItem>
+                                <ComboBoxItem Tag="yaw,pitch">Yaw + Pitch</ComboBoxItem>
+                            </ComboBox>
+
+                            <TextBlock Grid.Row="3" Grid.Column="2" Text="UDP Telemetry Target" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <TextBox Grid.Row="4" Grid.Column="2" x:Name="TelemetryTargetBox" Text="127.0.0.1:5300" Margin="0,6,0,0"/>
+
+                            <TextBlock Grid.Row="3" Grid.Column="4" Text="Telemetry Format" FontSize="12.5" Foreground="{StaticResource MutedBrush}"/>
+                            <ComboBox Grid.Row="4" Grid.Column="4" x:Name="TelemetryFormatCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch" SelectedIndex="0">
+                                <ComboBoxItem Tag="fm7">Forza Dash (FM7)</ComboBoxItem>
+                                <ComboBoxItem Tag="sled">Forza Sled</ComboBoxItem>
+                            </ComboBox>
+                        </Grid>
+
+                        <WrapPanel>
+                            <CheckBox x:Name="WheelRawDdCheck" Content="Direct-Drive Raw Wheel Mode" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="WheelInvertFfbCheck" Content="Invert FFB Polarity" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="HeadTrackingCheck" Content="Cockpit Head Tracking (OpenTrack UDP 4242)" Margin="0,0,18,6"/>
+                            <CheckBox x:Name="TelemetryUdpCheck" Content="Enable UDP Telemetry Output" Margin="0,0,18,6"/>
+                        </WrapPanel>
+
+                        <TextBlock x:Name="WheelStatusText" FontSize="12.5" Foreground="{StaticResource MutedBrush}"
+                                   Text="Saved directly to user/config/crimson_shift.toml and synced with the F6 Controls tab."/>
+                        <WrapPanel>
+                            <Button Classes="quiet" Content="Save Wheel &amp; FFB" Click="SaveWheel_Click" Margin="0,0,10,6"/>
+                            <Button Classes="quiet" Content="Close" Click="ClosePanel_Click" Margin="0,0,0,6"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Disc 2, TU v4 & Marketplace DLC Panel -->
+                <Border x:Name="ContentPanel" IsVisible="False" Margin="0,18,0,0" Padding="24,20"
+                        CornerRadius="14" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Disc 1, Disc 2, Title Update v4 &amp; Marketplace DLC" FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="ContentSummaryText" FontSize="13.5" TextWrapping="Wrap"/>
+                        <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="DlcListPanel" Spacing="6" Margin="0,0,10,0"/>
+                        </ScrollViewer>
+                        <TextBlock x:Name="ContentStatusText" FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                        <WrapPanel>
+                            <Button Classes="quiet" Content="Import Disc 2 ISO / Folder" Click="ImportDisc2_Click" Margin="0,0,10,6"/>
+                            <Button Classes="quiet" Content="Import Marketplace DLC Folder" Click="ImportDlcFolder_Click" Margin="0,0,10,6"/>
+                            <Button Classes="quiet" Content="Re-verify / Import TU v4" Click="ReimportTu4_Click" Margin="0,0,10,6"/>
+                            <Button Classes="quiet" Content="Close" Click="ClosePanel_Click" Margin="0,0,0,6"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Saves, Backups & Save Sync Panel -->
+                <Border x:Name="SavesPanel" IsVisible="False" Margin="0,18,0,0" Padding="24,20"
+                        CornerRadius="14" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Save Backups &amp; Cross-Device Save Sync" FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="SaveSyncStatusText" FontSize="13" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}"/>
+                        <WrapPanel>
+                            <Button Classes="quiet" Content="Create Manual Backup" Click="CreateBackup_Click" Margin="0,0,10,6"/>
+                            <Button Classes="quiet" Content="Choose Sync Folder" Click="ChooseSyncFolder_Click" Margin="0,0,10,6"/>
+                            <Button Classes="quiet" Content="Disable Sync" Click="DisableSync_Click" Margin="0,0,10,6"/>
+                            <Button Classes="quiet" Content="Import Xenia Save Folder" Click="ImportXeniaSave_Click" Margin="0,0,10,6"/>
+                            <Button Classes="link" Content="Open Saves Folder" Click="Saves_Click" VerticalAlignment="Center"/>
+                        </WrapPanel>
+                        <TextBlock x:Name="BackupsSummaryText" FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                        <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="BackupsListPanel" Spacing="6"/>
+                        </ScrollViewer>
+                        <TextBlock x:Name="SavesStatusText" FontSize="12.5" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Android Wi-Fi & QR Transfer Panel -->
+                <Border x:Name="AndroidPanel" IsVisible="False" Margin="0,18,0,0" Padding="24,20"
+                        CornerRadius="14" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Android Handheld Transfer (Wi-Fi + QR)" FontSize="16" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="AndroidApkText" FontSize="12.5" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}"/>
+                            <WrapPanel Margin="0,4,0,4">
+                                <Button x:Name="AndroidChooseApkButton" Classes="quiet" Content="Select crimson-shift.apk…"
+                                        Click="AndroidChooseApk_Click" Margin="0,0,10,6"/>
+                                <Button x:Name="AndroidShareButton" Classes="quiet" Content="Share on Wi-Fi"
+                                        Click="AndroidShare_Click" Margin="0,0,10,6"/>
+                                <Button x:Name="AndroidUsbButton" Classes="quiet" Content="Push over USB (adb)"
+                                        Click="AndroidUsb_Click" IsVisible="False" Margin="0,0,10,6"/>
+                            </WrapPanel>
+                            <StackPanel x:Name="AndroidCodePanel" IsVisible="False" Margin="0,4,0,4" Spacing="2">
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <TextBlock Text="Pairing code" FontSize="13" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="AndroidCodeText" FontSize="26" FontWeight="SemiBold"
+                                               Foreground="{StaticResource GoldBrush}"/>
+                                </StackPanel>
+                                <SelectableTextBlock x:Name="AndroidUrlText" FontSize="12" TextWrapping="Wrap"
+                                                     Foreground="{StaticResource MutedBrush}"/>
+                            </StackPanel>
+                            <TextBlock x:Name="AndroidStatusText" FontSize="12.5" TextWrapping="Wrap"
+                                       Foreground="{StaticResource MutedBrush}"/>
+                        </StackPanel>
+                        <StackPanel x:Name="AndroidQrPanel" Grid.Column="1" Margin="22,0,0,0" IsVisible="False" VerticalAlignment="Top">
+                            <Border Background="White" CornerRadius="10" Padding="6">
+                                <Image x:Name="AndroidQrImage" Width="196" Height="196"
+                                       RenderOptions.BitmapInterpolationMode="None"/>
+                            </Border>
+                            <TextBlock Text="Scan on your Android device" FontSize="12" Margin="0,8,0,0"
+                                       HorizontalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Progress & Live Log Panel -->
+                <Border x:Name="ProgressPanel" IsVisible="False" Margin="0,18,0,0" Padding="22,18"
+                        CornerRadius="14" Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                    <StackPanel Spacing="10">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" x:Name="PercentText" FontSize="13" Foreground="{StaticResource MutedBrush}"/>
+                            <TextBlock x:Name="ProgressMessage" FontSize="13" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                        <ProgressBar x:Name="Progress" Minimum="0" Maximum="100" Height="6"
+                                     Foreground="{StaticResource AccentBrush}" Background="{StaticResource LineBrush}"/>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button x:Name="DetailsButton" Classes="link" Content="Show details" Click="Details_Click"/>
+                            <Button x:Name="CancelButton" Classes="link" Content="Cancel" Click="Cancel_Click"/>
+                        </StackPanel>
+                        <TextBox x:Name="LogBox" IsVisible="False" IsReadOnly="True" Height="200"
+                                 FontFamily="monospace" FontSize="11.5" TextWrapping="NoWrap"
+                                 Background="#090607" BorderThickness="0" Foreground="{StaticResource MutedBrush}"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer Status Bar -->
+        <DockPanel Grid.Row="2" Background="#090607" LastChildFill="False">
+            <TextBlock DockPanel.Dock="Left" x:Name="VersionText" Margin="36,0,0,0" VerticalAlignment="Center"
+                       FontSize="12.5" Foreground="{StaticResource FaintBrush}" TextTrimming="CharacterEllipsis"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,28,0" VerticalAlignment="Center">
+                <Button x:Name="UpdateButton" Classes="link" IsVisible="False" Click="Update_Click"
+                        Foreground="{StaticResource AccentBrush}"/>
+                <Button Classes="link" Content="Saves" Click="Saves_Click"/>
+                <Button Classes="link" Content="Logs" Click="Logs_Click"/>
+            </StackPanel>
+        </DockPanel>
+
+        <!-- Drag & Drop Overlay -->
+        <Border x:Name="DropOverlay" Grid.RowSpan="3" Background="#E60D090B" IsVisible="False" IsHitTestVisible="False">
+            <Border BorderBrush="{StaticResource AccentBrush}" BorderThickness="2" CornerRadius="18" Margin="40">
+                <TextBlock x:Name="DropOverlayText" Text="Drop FM4 Disc 1, Disc 2, TU v4, or DLC folder"
+                           FontSize="26" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+        </Border>
+    </Grid>
+</Window>
