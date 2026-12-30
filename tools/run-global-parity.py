@@ -32,16 +32,17 @@ class SuiteSpec:
     weight: float
     timeout: int = 300
     extra_args: tuple[str, ...] = ()
+    fresh_profile: bool = False
 
 
 DEFAULT_SUITES: tuple[SuiteSpec, ...] = (
-    SuiteSpec("suite_01_bernese_race", "visual_3d", "config/render-tests/parity/suite_01_bernese_race.fm4test", 0.18, 300),
-    SuiteSpec("suite_02_topgear_test", "visual_3d", "config/render-tests/parity/suite_02_topgear_test.fm4test", 0.14, 300),
-    SuiteSpec("suite_03_lemans_tu4", "visual_3d", "config/render-tests/parity/suite_03_lemans_tu4.fm4test", 0.14, 300),
-    SuiteSpec("suite_04_homespace_autovista", "visual_3d", "config/render-tests/parity/suite_04_homespace_autovista.fm4test", 0.14, 240),
-    SuiteSpec("suite_05_disc2_tracks", "visual_3d", "config/render-tests/parity/suite_05_disc2_tracks.fm4test", 0.14, 300),
-    SuiteSpec("suite_06_dlc_porsche_launch", "visual_3d", "config/render-tests/parity/suite_06_dlc_porsche_launch.fm4test", 0.13, 300),
-    SuiteSpec("suite_07_cockpit_gauges", "visual_3d", "config/render-tests/parity/suite_07_cockpit_gauges.fm4test", 0.13, 300),
+    SuiteSpec("suite_01_bernese_race", "visual_3d", "config/render-tests/parity/suite_01_bernese_race.fm4test", 0.16, 300),
+    SuiteSpec("suite_02_topgear_test", "visual_3d", "config/render-tests/parity/suite_02_topgear_test.fm4test", 0.12, 300),
+    SuiteSpec("suite_03_lemans_tu4", "visual_3d", "config/render-tests/parity/suite_03_lemans_tu4.fm4test", 0.12, 300),
+    SuiteSpec("suite_04_homespace_autovista", "visual_3d", "config/render-tests/parity/suite_04_homespace_autovista.fm4test", 0.12, 240),
+    SuiteSpec("suite_05_disc2_tracks", "visual_3d", "config/render-tests/parity/suite_05_disc2_tracks.fm4test", 0.12, 300),
+    SuiteSpec("suite_06_dlc_porsche_launch", "visual_3d", "config/render-tests/parity/suite_06_dlc_porsche_launch.fm4test", 0.12, 300),
+    SuiteSpec("suite_07_cockpit_gauges", "visual_3d", "config/render-tests/parity/suite_07_cockpit_gauges.fm4test", 0.12, 300),
     SuiteSpec(
         "suite_08_hud_rivals",
         "hud",
@@ -50,7 +51,117 @@ DEFAULT_SUITES: tuple[SuiteSpec, ...] = (
         300,
         ("--crimson_ui4_passive_capture=true",),
     ),
+    SuiteSpec(
+        "suite_09_fresh_intro_f458",
+        "visual_3d",
+        "config/render-tests/parity/suite_09_fresh_intro_f458.fm4test",
+        0.12,
+        300,
+        ("--crimson_ui4_passive_capture=true",),
+        fresh_profile=True,
+    ),
 )
+
+
+def run_structural_suite_audit(repo_root: Path, suite_dir: Path, suite_name: str) -> dict[str, Any]:
+    """Run 4-level Xenos-vs-Native structural draw/shader/constant + pose + geometry gates."""
+    failures: list[str] = []
+    checks_run: list[str] = []
+
+    # 1. Pose coherence + cockpit flip-flop + burst pop detector (when burst/log present)
+    run_subdir = next(
+        (d for d in (suite_dir / "lockstep_run", suite_dir / "hud_lockstep_run", suite_dir) if d.is_dir()),
+        suite_dir,
+    )
+    has_burst = any(run_subdir.glob("*_t00.*")) or any(run_subdir.glob("*_t01.*"))
+    if has_burst:
+        checks_run.append("verify-pose-coherence")
+        p_res = subprocess.run(
+            [sys.executable, str(repo_root / "tools" / "verify-pose-coherence.py"), "--check-dir", str(run_subdir)],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+        )
+        if p_res.returncode != 0:
+            try:
+                data = json.loads(p_res.stdout)
+                failures.extend([f"pose:{f}" for f in data.get("failures", [])])
+            except json.JSONDecodeError:
+                failures.append(f"pose:verify-pose-coherence exited {p_res.returncode}")
+
+    # 2. Runtime geometry bounds & digital-gauge RTT isolation gate
+    has_geom_art = (
+        (run_subdir / "native_manifest.json").is_file()
+        or any(run_subdir.rglob("xenos_ui4_stream.json"))
+        or (suite_name == "suite_09_fresh_intro_f458" and any(run_subdir.glob("*.ppm")))
+    )
+    if has_geom_art:
+        checks_run.append("verify-geometry-bounds")
+        g_res = subprocess.run(
+            [sys.executable, str(repo_root / "tools" / "verify-geometry-bounds.py"), "--check-dir", str(run_subdir)],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+        )
+        if g_res.returncode != 0:
+            try:
+                data = json.loads(g_res.stdout)
+                failures.extend([f"geometry:{f}" for f in data.get("failures", [])])
+            except json.JSONDecodeError:
+                failures.append(f"geometry:verify-geometry-bounds exited {g_res.returncode}")
+
+    # 3. 4-Level Xenos .fh1frame vs Native manifest structural draw/shader/constant audit
+    fh1_dumps = sorted(suite_dir.rglob("*.fh1frame"))
+    manifests = sorted(suite_dir.rglob("native_manifest.json"))
+    if fh1_dumps and manifests:
+        dump = fh1_dumps[0]
+        manifest = manifests[0]
+        bundle_dir = dump.parent
+        if (bundle_dir / "guest_state.json").is_file() and (bundle_dir / "native_manifest.json").is_file():
+            checks_run.append("runtime-parity-analyzer")
+            r_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(repo_root / "tools" / "re" / "runtime-parity-analyzer.py"),
+                    "--game",
+                    "fm4",
+                    "--bundle-dir",
+                    str(bundle_dir),
+                    "--out-dir",
+                    str(suite_dir / "structural_audit"),
+                ],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+            )
+            if r_res.returncode != 0:
+                failures.append(
+                    f"structural_bundle_audit:{dump.name} failed (exit={r_res.returncode}): "
+                    + (r_res.stdout.strip().splitlines()[-1] if r_res.stdout.strip() else "see structural_audit/")
+                )
+        else:
+            checks_run.append("verify-fh1-frame-draws")
+            d_res = subprocess.run(
+                [
+                    sys.executable,
+                    str(repo_root / "tools" / "re" / "verify-fh1-frame-draws.py"),
+                    "--game",
+                    "fm4",
+                    "--dump",
+                    str(dump),
+                    "--draws",
+                    "0",
+                    "--native-manifest",
+                    str(manifest),
+                ],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+            )
+            if d_res.returncode != 0:
+                failures.append(f"structural_draw_audit:{dump.name} failed (exit={d_res.returncode})")
+
+    return {"suite": suite_name, "checks_run": checks_run, "ok": len(failures) == 0, "failures": failures}
 
 
 def compute_global_summary(
@@ -230,6 +341,8 @@ def main() -> int:
     ap.add_argument("--baseline", type=Path, help="Optional previous global_parity_report.json to diff against")
     ap.add_argument("--extra-arg", action="append", default=[], help="Extra game arguments passed to every suite")
     ap.add_argument("--skip-existing", action="store_true")
+    ap.add_argument("--no-structural-audit", action="store_true", help="Skip 4-level structural draw/pose/geometry audits")
+    ap.add_argument("--audit-passes", action="store_true", help="Also invoke tools/audit-xenos-vs-native-passes.py")
     args = ap.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -252,6 +365,11 @@ def main() -> int:
         if args.skip_existing and rep_path.exists():
             print(f"[global-parity] Reusing existing {rep_path}")
         else:
+            effective_state_root = args.state_root
+            if spec.fresh_profile:
+                empty_seed = args.out_dir / "_empty_fresh_seed"
+                (empty_seed / "user").mkdir(parents=True, exist_ok=True)
+                effective_state_root = empty_seed
             cmd = [
                 sys.executable,
                 str(repo_root / "tools" / "compare-native-renderer.py"),
@@ -259,7 +377,7 @@ def main() -> int:
                 "--scenario",
                 str(repo_root / spec.scenario_rel),
                 "--state-root",
-                str(args.state_root),
+                str(effective_state_root),
                 "--build-directory",
                 str(args.build_directory),
                 "--out-dir",
@@ -276,7 +394,33 @@ def main() -> int:
             res = subprocess.run(cmd, cwd=str(repo_root))
             if res.returncode != 0:
                 raise SystemExit(f"Suite {spec.name} failed with exit code {res.returncode}")
-        suite_reports[spec.name] = json.loads(rep_path.read_text(encoding="utf-8"))
+        rep_obj = json.loads(rep_path.read_text(encoding="utf-8"))
+        if not args.no_structural_audit:
+            s_audit = run_structural_suite_audit(repo_root, s_dir, spec.name)
+            rep_obj["structural_audit"] = s_audit
+            if not s_audit["ok"]:
+                integ = rep_obj.setdefault("integrity", {"integrity_ok": True, "failures": [], "warnings": []})
+                integ["integrity_ok"] = False
+                integ.setdefault("failures", []).extend(s_audit["failures"])
+        suite_reports[spec.name] = rep_obj
+
+    if args.audit_passes:
+        p_audit = subprocess.run(
+            [
+                sys.executable,
+                str(repo_root / "tools" / "audit-xenos-vs-native-passes.py"),
+                "--state-root",
+                str(args.state_root),
+                "--build-dir",
+                str(args.build_directory),
+                "--out-dir",
+                str(args.out_dir / "pass_audit"),
+                "--lockstep",
+            ],
+            cwd=str(repo_root),
+        )
+        if p_audit.returncode != 0:
+            raise SystemExit(f"audit-xenos-vs-native-passes.py failed ({p_audit.returncode})")
 
     summary, top_defects = compute_global_summary(suite_reports, spec_map, args.out_dir)
 

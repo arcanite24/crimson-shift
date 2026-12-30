@@ -1,0 +1,34 @@
+crimson-shift-fm4-render-test-v1
+# clock-hz 60
+# Suite 09: Fresh-profile Ferrari 458 Italia (FER_F142_10, digital dash gauge=1) Intro Race at Bernese Alps.
+# Exercises cold boot-to-title, intro FMV skip, digital-gauge RTT isolation, and 10-frame dt=1 pose coherence burst.
+input 0 0000 0 0 0 0 0 0
+wait 10 12000 screen 120_P_PRE_SPLASH
+input 60 1000 0 0 0 0 0 0
+input 70 0000 0 0 0 0 0 0
+input 180 1000 0 0 0 0 0 0
+input 190 0000 0 0 0 0 0 0
+input 300 1000 0 0 0 0 0 0
+input 310 0000 0 0 0 0 0 0
+wait 360 18000 screen 947_HUD
+# Drive full throttle, dump .fh1frame for 4-level structural draw audit, capture 10-frame dt=1 temporal burst + chase cam.
+input 420 0000 0 230 0 0 0 0
+cvar 840 fh1_frame_dump_frame -1
+capture 860 01_f458_cockpit_t00
+capture 861 02_f458_cockpit_t01
+capture 862 03_f458_cockpit_t02
+capture 863 04_f458_cockpit_t03
+capture 864 05_f458_cockpit_t04
+capture 865 06_f458_cockpit_t05
+capture 866 07_f458_cockpit_t06
+capture 867 08_f458_cockpit_t07
+capture 868 09_f458_cockpit_t08
+capture 869 10_f458_cockpit_t09
+# Cycle to chase camera (RB = 0x0200) and verify digital gauge does not leak into exterior views.
+input 900 0200 0 230 0 0 0 0
+input 908 0000 0 230 0 0 0 0
+capture 980 11_f458_cam2_exterior
+input 1020 0200 0 230 0 0 0 0
+input 1028 0000 0 230 0 0 0 0
+capture 1100 12_f458_cam3_chase
+stop 1160
