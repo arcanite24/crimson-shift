@@ -203,8 +203,16 @@ ff_set_texture = { address = "0x82342270", confidence = "confirmed", source = "d
 ff_draw_text = { address = "0x822F9D48", confidence = "confirmed", source = "default_tu4.bin (CFixedFunctionRendererX360 vtable[38] DrawText)" }
 texture_resource_vtbl = { address = "0x8200384C", confidence = "confirmed", source = "default_tu4.bin (CTextureResource 208B; +36/+40 state, +104 mode, +112 path, +144/+148 w/h, +168 flags bit6=sRGB, +192 CTexture*)" }
 texture_resource_load = { address = "0x82869820", confidence = "confirmed", source = "default_tu4.bin (CTextureResource::Load vtable[11])" }
-digital_gauge_vtbl = { address = "0x82006664", confidence = "confirmed", source = "default_tu4.bin (CDigitalGauge vtable; slot[6]=0x8251BB50, DigitalGaugeTexture=0x824D1EB8)" }
-wmv_movie_vtbl = { address = "0x82159DBC", confidence = "confirmed", source = "default_tu4.bin (CWMVMovie vtable; [1]=0x8298F8E8 Open, [3]=0x82988B10 Stop, [7]=0x8298FB40 RenderFrame; +16 path, +60 frames, +68 YVU planes)" }
+digital_gauge_vtbl = { address = "0x82006664", confidence = "confirmed", source = "default_tu4.bin (CDigitalGauge vtable; UI-thread slot[6]=0x8251BB50, Autovista 1024x576=0x824D1EB8, Race 512x288=0x823CBEE0)" }
+digital_gauge_race_loader = { address = "0x823CBEE0", confidence = "confirmed", source = "generated TU4 PPC (race DigitalGaugeTexture 512x288 loader; checks CCar+12400 has_digital_dash)" }
+d3d9_graphics_device_vtbl = { address = "0x82143604", confidence = "confirmed", source = "default_tu4.bin (CD3D9GraphicsDevice; [51]=0x822DC490 SetRenderTarget writing +152 CSurface*, [52]=0x8237E170 GetRenderTarget, [53]=0x82342550 SetViewport by-value r4/r5/r6)" }
+d3d9_set_render_target = { address = "0x822DC490", confidence = "confirmed", source = "generated TU4 PPC (CD3D9GraphicsDevice::SetRenderTarget vt[51]; stores CSurface* at dev+152+idx*4, CSurface+4=w, +8=h)" }
+d3d9_set_viewport = { address = "0x82342550", confidence = "confirmed", source = "generated TU4 PPC (CD3D9GraphicsDevice::SetViewport vt[53]; 24B D3DVIEWPORT9 passed by value in r4=(x<<32)|y, r5=(w<<32)|h, r6=(min_z<<32)|max_z)" }
+ff_set_viewport = { address = "0x82877C98", confidence = "confirmed", source = "generated TU4 PPC (CFixedFunctionRendererX360::SetViewport vt[47]; tail-calls dev->vt[53] 0x82342550 with r4/r5/r6 by-value)" }
+csurface_vtbl = { address = "0x82002F44", confidence = "confirmed", source = "default_tu4.bin + sub_82876410 (CSurface; +4 width, +8 height, +12 format, +16 IDirect3DSurface9*)" }
+wmv_movie_vtbl = { address = "0x82159DBC", confidence = "confirmed", source = "default_tu4.bin (CWMVMovie vtable; [1]=0x8298F8E8 Open, [3]=0x82988B10 Stop, [7]=0x8298FB40 RenderFrame, [21]=0x82992048 RenderToTexture; +16 path, +60 frames, +68 YVU planes)" }
+wmv_render_to_texture = { address = "0x82992048", confidence = "confirmed", source = "generated TU4 PPC (CWMVMovie::RenderToTexture vt[21]; r3=CWMVMovie*, r4=dst IDirect3DTexture9*; dispatches 0x8298FFA8 or LockRect clear 0x82876750)" }
+wmv_render_yuv_to_d3dtex = { address = "0x8298FFA8", confidence = "confirmed", source = "generated TU4 PPC (CWMVMovie::RenderYuvToD3DTexture; r3=CWMVMovie*, r4=dst IDirect3DTexture9*)" }
 livery_readback = { address = "0x82843648", confidence = "confirmed", source = "default_tu4.bin (CLiveryRenderManager readback calling LockRect 0x826E4C00)" }
 car_thumbnail_render = { address = "0x823D32C0", confidence = "confirmed", source = "default_tu4.bin (CCarThumbnailManager thumbnail render path)" }
 
@@ -217,8 +225,15 @@ splash_update = { address = "0x82601050", confidence = "confirmed", source = "ge
 loading_vtbl = { address = "0x820274D4", confidence = "confirmed", source = "default_tu4.bin (CLoading vtable; [2]=0x8258EB10 Update)" }
 loading_dynamic_vtbl = { address = "0x8202E9C4", confidence = "confirmed", source = "default_tu4.bin (CLoadingDynamic vtable; [2]=0x8258EEA0 Update, +404 start_ms, +408 min_duration_ms, +416 active)" }
 loading_dynamic_update = { address = "0x8258EEA0", confidence = "confirmed", source = "generated TU4 PPC (CLoadingDynamic::Update; clears +408 min_duration_ms to skip console minimum wait)" }
-cam_cockpit_vtbl = { address = "0x820581AC", confidence = "confirmed", source = "default_tu4.bin (CCamCockpit vtable; [1]=0x8268E280 Update)" }
-cam_cockpit_update = { address = "0x8268E280", confidence = "confirmed", source = "generated TU4 PPC (CCamCockpit::Update)" }
+cam_cockpit_vtbl = { address = "0x820581AC", confidence = "confirmed", source = "default_tu4.bin RTTI (.?AVCCamCockpit@Camera@@; [1]=0x8268E280 Activate, [2]=0x82682278 OnDeactivate, [3]=0x8268CF90 Update)" }
+cam_driver_vtbl = { address = "0x82004D0C", confidence = "confirmed", source = "default_tu4.bin RTTI + live trace (.?AVCCamDriver@Camera@@; FM4 default interior driver-seat cockpit camera, [3]=0x8268CF90 Update)" }
+cam_cockpit_update = { address = "0x8268CF90", confidence = "confirmed", source = "generated TU4 PPC (CCamCockpit/CCamDriver/CCamBumperHigh/CCamHood::Update vt[3], virtual bctrl dispatch)" }
+cam_follow_update = { address = "0x823650B8", confidence = "confirmed", source = "generated TU4 PPC (CCamFollow/CCamFollowLow/CCamFollowHigh::Update vt[3], virtual bctrl dispatch)" }
+cam_anim_player_update = { address = "0x826924E0", confidence = "confirmed", source = "generated TU4 PPC (CCamAnimPlayer::Update vt[3], intro/countdown flyout camera)" }
+cam_on_deactivate = { address = "0x82682278", confidence = "confirmed", source = "generated TU4 PPC (ICamera::OnDeactivate vt[2]; clears +16/+20 across all 16 driving camera vtables)" }
+car_pres_set_world_transform = { address = "0x823779A8", confidence = "confirmed", source = "generated TU4 PPC (CCarPresentation_Unified::SetWorldTransform vt[8], 100% virtual via sub_828D5918; r4..r10 + r1+88 = 64B row-major world mat written to +80/+912)" }
+car_pres_deferred_vtbl2 = { address = "0x820074C4", confidence = "confirmed", source = "default_tu4.bin (CCarPresentation_Deferred secondary vtable sharing slot[8]=0x82352160; +4 -> CCarPresentation_Unified*)" }
+car_pres_deferred_vtbl3 = { address = "0x82256D80", confidence = "confirmed", source = "default_tu4.bin (CCarPresentation_Deferred tertiary vtable sharing slot[8]=0x82352160; +4 -> CCarPresentation_Unified*)" }
 wheel_upload_forces = { address = "0x828D39E0", confidence = "confirmed", source = "generated TU4 PPC (UploadForcesToWheel 360 Hz FFB torque upload)" }
 wheel_ffb_setup = { address = "0x828D2D30", confidence = "confirmed", source = "generated TU4 PPC (Wheel FFB device setup)" }
 wheel_ffb_init = { address = "0x828CE0C8", confidence = "confirmed", source = "generated TU4 PPC (Wheel FFB actuator init)" }

@@ -11,24 +11,28 @@ input 190 0000 0 0 0 0 0 0
 input 300 1000 0 0 0 0 0 0
 input 310 0000 0 0 0 0 0 0
 wait 360 18000 screen 947_HUD
-# Drive full throttle, dump .fh1frame for 4-level structural draw audit, capture 10-frame dt=1 temporal burst + chase cam.
-input 420 0000 0 230 0 0 0 0
-cvar 840 fh1_frame_dump_frame -1
-capture 860 01_f458_cockpit_t00
-capture 861 02_f458_cockpit_t01
-capture 862 03_f458_cockpit_t02
-capture 863 04_f458_cockpit_t03
-capture 864 05_f458_cockpit_t04
-capture 865 06_f458_cockpit_t05
-capture 866 07_f458_cockpit_t06
-capture 867 08_f458_cockpit_t07
-capture 868 09_f458_cockpit_t08
-capture 869 10_f458_cockpit_t09
-# Cycle to chase camera (RB = 0x0200) and verify digital gauge does not leak into exterior views.
-input 900 0200 0 230 0 0 0 0
-input 908 0000 0 230 0 0 0 0
-capture 980 11_f458_cam2_exterior
-input 1020 0200 0 230 0 0 0 0
-input 1028 0000 0 230 0 0 0 0
-capture 1100 12_f458_cam3_chase
-stop 1160
+# Drive full throttle past the 3-2-1 intro flyout on the Bernese Alps main straightaway (>140 km/h),
+# dump .fh1frame for 4-level structural draw audit, then capture a 10-frame dt=1 driving burst + camera cycle.
+input 420 0000 0 255 0 0 0 0
+cvar 1100 fh1_frame_dump_frame -1
+capture 1140 01_f458_drive_t00
+capture 1141 02_f458_drive_t01
+capture 1142 03_f458_drive_t02
+capture 1143 04_f458_drive_t03
+capture 1144 05_f458_drive_t04
+capture 1145 06_f458_drive_t05
+capture 1146 07_f458_drive_t06
+capture 1147 08_f458_drive_t07
+capture 1148 09_f458_drive_t08
+capture 1149 10_f458_drive_t09
+# Cycle cameras (BACK = 0x0020 in FM4) across cockpit -> hood -> bumper -> chase on the straightaway.
+input 1180 0020 0 255 0 0 0 0
+input 1188 0000 0 255 0 0 0 0
+capture 1220 11_f458_cam_cycle1
+input 1250 0020 0 255 0 0 0 0
+input 1258 0000 0 255 0 0 0 0
+capture 1290 12_f458_cam_cycle2
+input 1320 0020 0 255 0 0 0 0
+input 1328 0000 0 255 0 0 0 0
+capture 1360 13_f458_cam_cycle3
+stop 1390

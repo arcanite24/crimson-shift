@@ -278,6 +278,90 @@ void TestAutovistaSlodBonesAndShowroomExtraction() {
         "door bone #3 translation must match guest SetPartTransform");
 }
 
+void TestSliceR2PresLatchedChassisAndCockpitVtable() {
+  // 1. Guest-authoritative cockpit camera vtables (CCamCockpit 0x820581AC + CCamDriver 0x82004D0C)
+  //    and exterior camera negative controls
+  Check(IsFm4CockpitCameraVtable(kCamCockpitVtable), "CCamCockpit 0x820581AC must report cockpit");
+  Check(IsFm4CockpitCameraVtable(kCamDriverVtable), "CCamDriver 0x82004D0C must report cockpit");
+  Check(!IsFm4CockpitCameraVtable(kCamFollowVtable), "NC: CCamFollow 0x82057F4C must NOT be cockpit");
+  Check(!IsFm4CockpitCameraVtable(kCamFollowLowVtable), "NC: CCamFollowLow must NOT be cockpit");
+  Check(!IsFm4CockpitCameraVtable(kCamBumperHighVtable), "NC: CCamBumperHigh must NOT be cockpit");
+  Check(!IsFm4CockpitCameraVtable(kCamHoodVtable), "NC: CCamHood must NOT be cockpit");
+  Check(!IsFm4CockpitCameraVtable(kCamAnimPlayerVtable), "NC: CCamAnimPlayer must NOT be cockpit");
+
+  // 2. Presentation-latched CCarPresentation_Unified + 912 overrides live 360 Hz CPhysicsBody
+  MockGuestMem mem;
+  constexpr uint32_t kSession = 0x71000000u;
+  constexpr uint32_t kVec = 0x71010000u;
+  constexpr uint32_t kCar = 0x72000000u;
+  constexpr uint32_t kBody = 0x73000000u;
+  constexpr uint32_t kDyn = kBody + kPhysBodyDeltaFromDyn;
+  constexpr uint32_t kPres = 0x74000000u;
+
+  mem.WriteU32(kSession + kRaceSessionCarsVecBegin, kVec);
+  mem.WriteU32(kSession + kRaceSessionCarsVecEnd, kVec + 4u);
+  mem.WriteU32(kVec, kCar);
+  mem.WriteU32(kCar + kCarDynamicsPtrOfs, kDyn);
+  mem.WriteU32(kCar + kCarPresentationPtrOfs, kPres);
+  mem.WriteU32(kCar + kCarRaceSlotI32Ofs, 0u);
+  mem.WriteString(kCar + kCarMediaNameStrOfs, "FER_F142_10");
+  mem.WriteU32(kPres, kCarPresUnifiedVtable);
+
+  // Live 360 Hz physics CG is at (10.0, 0.5, 20.0)
+  mem.WriteF32(kBody + kPhysBodyPosCgOfs + 0u, 10.0f);
+  mem.WriteF32(kBody + kPhysBodyPosCgOfs + 4u, 0.5f);
+  mem.WriteF32(kBody + kPhysBodyPosCgOfs + 8u, 20.0f);
+  for (int k = 0; k < 3; ++k) {
+    mem.WriteF32(kBody + kPhysBodyBasisRxOfs + uint32_t(k) * 4u, k == 0 ? 1.0f : 0.0f);
+    mem.WriteF32(kBody + kPhysBodyBasisRyOfs + uint32_t(k) * 4u, k == 1 ? 1.0f : 0.0f);
+    mem.WriteF32(kBody + kPhysBodyBasisRzOfs + uint32_t(k) * 4u, k == 2 ? 1.0f : 0.0f);
+  }
+
+  // 60 Hz presentation-latched chassis at pres + 912 is at (10.35, 0.52, 20.40) with det=-1 Z-flip
+  const float pres_m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 10.35f, 0.52f, 20.40f, 1};
+  for (int i = 0; i < 16; ++i) mem.WriteF32(kPres + kCarPresWorldMatOfs + uint32_t(i) * 4u, pres_m[i]);
+
+  auto rd32 = [&](uint32_t a, uint32_t& v) { return mem.ReadU32(a, v); };
+  auto rd8 = [&](uint32_t a, uint8_t& v) { return mem.ReadU8(a, v); };
+  auto rdf = [&](uint32_t a, float& v) { return mem.ReadF32(a, v); };
+
+  std::vector<Fm4ExtractedCar> cars;
+  Check(ExtractFm4RaceCars(kSession, rd32, rd8, rdf, false, cars, nullptr),
+        "race car with pres+912 must extract");
+  Check(cars.size() == 1u, "expected 1 race car");
+  Check(Near(cars[0].state.position[0], 10.35) && Near(cars[0].state.position[1], 0.52) &&
+            Near(cars[0].state.position[2], 20.40),
+        "must prefer 60 Hz presentation-latched pres+912 position over live 360 Hz CPhysicsBody");
+  Check(std::fabs(cars[0].state.orientation_quat[3]) > 0.999f,
+        "pres+912 Z-reflection must undo cleanly to identity quaternion");
+
+  // Atomically latched render-thread sub_823779A8 matrix keyed by unwrapped CCarPresentation_Unified*
+  // through CCarPresentation_Deferred vtable 0x820074C4 (verified TU4 race wrapper!)
+  constexpr uint32_t kDeferred = 0x74100000u;
+  mem.WriteU32(kDeferred + 0u, kCarPresDeferredVtable2);
+  mem.WriteU32(kDeferred + 4u, kPres);
+  mem.WriteU32(kCar + kCarPresentationPtrOfs, kDeferred);
+  Check(UnwrapCarPresentation(kDeferred, rd32) == kPres,
+        "CCarPresentation_Deferred vtable 0x820074C4 must unwrap to CCarPresentation_Unified*");
+  std::unordered_map<uint32_t, std::array<float, 16>> latched;
+  latched[kPres] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 10.12f, 0.51f, 20.15f, 1};
+  std::vector<Fm4ExtractedCar> cars_latched;
+  Check(ExtractFm4RaceCars(kSession, rd32, rd8, rdf, false, cars_latched, nullptr, &latched),
+        "race car with atomically latched camera-tick matrix must extract");
+  Check(Near(cars_latched[0].state.position[0], 10.12) &&
+            Near(cars_latched[0].state.position[2], 20.15),
+        "atomically latched camera-tick matrix must take top priority");
+  mem.WriteU32(kCar + kCarPresentationPtrOfs, kPres);
+
+  // Negative control: uninitialized zero matrix at pres+912 must fall back cleanly to CPhysicsBody
+  for (int i = 0; i < 16; ++i) mem.WriteF32(kPres + kCarPresWorldMatOfs + uint32_t(i) * 4u, 0.0f);
+  std::vector<Fm4ExtractedCar> cars_fb;
+  Check(ExtractFm4RaceCars(kSession, rd32, rd8, rdf, false, cars_fb, nullptr),
+        "uninitialized pres+912 must fall back cleanly");
+  Check(Near(cars_fb[0].state.position[0], 10.0) && Near(cars_fb[0].state.position[2], 20.0),
+        "NC: zero pres+912 must fall back to CPhysicsBody (never teleport car to 0,0,0)");
+}
+
 }  // namespace
 
 int main() {
@@ -285,6 +369,7 @@ int main() {
   Test12CarGridExtractionAndWheelStride1056();
   TestFm4TextureHandleOffsetC0AndUntile();
   TestAutovistaSlodBonesAndShowroomExtraction();
-  std::printf("fm4_car_m4_tests: PASS (4/4)\n");
+  TestSliceR2PresLatchedChassisAndCockpitVtable();
+  std::printf("fm4_car_m4_tests: PASS (5/5)\n");
   return 0;
 }

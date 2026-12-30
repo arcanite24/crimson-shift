@@ -158,6 +158,14 @@ const char* PresenterName(rex::system::NativeGuestOutputPresenter presenter) {
   return "unknown";
 }
 
+struct PendingPpmWrite {
+  Capture capture;
+  rex::ui::RawImage image;
+  std::string source;
+  std::string suffix;
+  bool record_event = true;
+};
+
 struct TestState {
   bool enabled = false;
   std::filesystem::path output;
@@ -192,6 +200,13 @@ struct TestState {
   rex::ui::Window* window = nullptr;
   std::function<void()> before_close;
   std::thread worker;
+  std::mutex write_mutex;
+  std::condition_variable write_cv;
+  std::vector<PendingPpmWrite> write_queue;
+  bool write_stopping = false;
+  bool write_active = false;
+  bool write_failed = false;
+  std::thread writer;
   std::mutex vehicle_pose_mutex;
   bool vehicle_pose_valid = false;
   float vehicle_x = 0.0f;
@@ -595,12 +610,21 @@ bool WritePpm(const Capture& capture, const rex::ui::RawImage& image, const char
   const auto path = g_test.output / (capture.name + std::string(suffix) + ".ppm");
   std::ofstream output(path, std::ios::binary | std::ios::trunc);
   output << "P6\n" << image.width << ' ' << image.height << "\n255\n";
+  // Pack RGBA -> contiguous RGB in memory before a single write() so 4K captures
+  // do not stall consecutive dt=1 render-test bursts with 8.3M per-pixel stream writes.
+  std::vector<uint8_t> rgb(size_t(image.width) * size_t(image.height) * 3u);
+  uint8_t* dst = rgb.data();
   for (uint32_t y = 0; y < image.height; ++y) {
     const uint8_t* row = image.data.data() + size_t(y) * image.stride;
     for (uint32_t x = 0; x < image.width; ++x) {
-      output.write(reinterpret_cast<const char*>(row + size_t(x) * 4), 3);
+      const uint8_t* px = row + size_t(x) * 4u;
+      *dst++ = px[0];
+      *dst++ = px[1];
+      *dst++ = px[2];
     }
   }
+  output.write(reinterpret_cast<const char*>(rgb.data()),
+               static_cast<std::streamsize>(rgb.size()));
   if (!output.good()) {
     return false;
   }
@@ -730,6 +754,39 @@ uint64_t ApplyWaits(uint64_t clock_frame, uint64_t output_frame) {
   return script;
 }
 
+void PpmWriter() {
+  for (;;) {
+    PendingPpmWrite job;
+    {
+      std::unique_lock lock(g_test.write_mutex);
+      g_test.write_cv.wait(lock, [] { return g_test.write_stopping || !g_test.write_queue.empty(); });
+      if (g_test.write_queue.empty()) {
+        return;
+      }
+      job = std::move(g_test.write_queue.front());
+      g_test.write_queue.erase(g_test.write_queue.begin());
+      g_test.write_active = true;
+    }
+    const bool ok =
+        WritePpm(job.capture, job.image, job.source.c_str(), job.suffix.c_str(), job.record_event);
+    {
+      std::lock_guard lock(g_test.write_mutex);
+      if (!ok) {
+        g_test.write_failed = true;
+        diagnostics::RecordEvent("fm4.render_test.failure",
+                                 {{"reason", "ppm_write_failed"}, {"name", job.capture.name}});
+      }
+      g_test.write_active = false;
+    }
+    g_test.write_cv.notify_all();
+  }
+}
+
+void DrainPpmWrites() {
+  std::unique_lock lock(g_test.write_mutex);
+  g_test.write_cv.wait(lock, [] { return g_test.write_queue.empty() && !g_test.write_active; });
+}
+
 void Worker() {
   for (;;) {
     Capture capture;
@@ -746,19 +803,34 @@ void Worker() {
                      std::chrono::steady_clock::now() - g_test.clock_origin)
                      .count());
     rex::ui::RawImage image;
+    rex::ui::RawImage presented;
+    bool have_presented = false;
     const bool skipped = g_test.headless;
     if (skipped) {
       RecordCaptureEvent(capture, 0, 0, "none_null_gpu_backend", "");
     }
-    const bool captured = skipped || (g_test.presenter->CaptureGuestOutput(image) &&
-                                      WritePpm(capture, image, "guest_output"));
+    const bool captured = skipped || g_test.presenter->CaptureGuestOutput(image);
     if (captured && !skipped && rex::cvar::GetFlagByName("present_capture_readable") == "true") {
-      rex::ui::RawImage presented;
-      if (!g_test.presenter->CapturePresentedOutput(presented) ||
-          !WritePpm(capture, presented, "presented", "-presented", false)) {
+      if (!g_test.presenter->CapturePresentedOutput(presented)) {
         diagnostics::RecordEvent("fm4.render_test.presented_capture_failed",
                                  {{"name", capture.name}});
+      } else {
+        have_presented = true;
       }
+    }
+    // Enqueue disk write asynchronously BEFORE unblocking the render thread so
+    // consecutive dt=1 4K captures do not stall guest presentation with 25 MB I/O + FNV hashing.
+    if (captured && !skipped) {
+      {
+        std::lock_guard wlock(g_test.write_mutex);
+        g_test.write_queue.push_back(
+            PendingPpmWrite{capture, std::move(image), "guest_output", "", true});
+        if (have_presented) {
+          g_test.write_queue.push_back(
+              PendingPpmWrite{capture, std::move(presented), "presented", "-presented", false});
+        }
+      }
+      g_test.write_cv.notify_all();
     }
     {
       std::lock_guard lock(g_test.mutex);
@@ -987,6 +1059,8 @@ bool ObserveOutput(const rex::system::NativeGuestOutputRenderContext& context) {
   if ((g_test.clock_hz ? frame >= g_test.stop_frame : sequence >= g_test.stop_frame + 1) &&
       g_test.next_capture == g_test.captures.size() && !g_test.stopping) {
     g_test.stopping = true;
+    lock.unlock();
+    DrainPpmWrites();
     guest_native::RecordSummary();
     diagnostics::RecordEvent(
         "fm4.render_test.complete",
@@ -1062,6 +1136,7 @@ void Start(rex::system::IGraphicsSystem* graphics_system, rex::ui::WindowedAppCo
   if (g_test.headless) {
     diagnostics::RecordEvent("fm4.render_test.headless", {{"gpu_backend", "null"}});
   }
+  g_test.writer = std::thread(&PpmWriter);
   g_test.worker = std::thread(&Worker);
 }
 
@@ -1074,6 +1149,14 @@ void Stop() {
   g_test.condition.notify_all();
   if (g_test.worker.joinable()) {
     g_test.worker.join();
+  }
+  {
+    std::lock_guard wlock(g_test.write_mutex);
+    g_test.write_stopping = true;
+  }
+  g_test.write_cv.notify_all();
+  if (g_test.writer.joinable()) {
+    g_test.writer.join();
   }
 }
 

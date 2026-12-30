@@ -84,17 +84,19 @@ def check_pose_trace(
             ce = s["cam_eye"]
             rel = (float(cp[0]) - float(ce[0]), float(cp[1]) - float(ce[1]), float(cp[2]) - float(ce[2]))
             spd = float(s.get("speed_kmh", 150.0))
-            rel_vecs.append((frame, car, rel, spd))
+            rel_vecs.append((frame, car, rel, spd, cam_switch))
 
     max_d2 = 0.0
     worst_d2_frame: int | None = None
     worst_d2_car = prev_car or "unknown"
     high_speed_triples = 0
     for i in range(1, len(rel_vecs) - 1):
-        f_prev, _, r_prev, _ = rel_vecs[i - 1]
-        f_cur, car_cur, r_cur, spd_cur = rel_vecs[i]
-        f_next, _, r_next, _ = rel_vecs[i + 1]
+        f_prev, _, r_prev, _, sw_prev = rel_vecs[i - 1]
+        f_cur, car_cur, r_cur, spd_cur, sw_cur = rel_vecs[i]
+        f_next, _, r_next, _, sw_next = rel_vecs[i + 1]
         if (f_cur - f_prev) != 1 or (f_next - f_cur) != 1:
+            continue
+        if sw_prev or sw_cur or sw_next:
             continue
         if spd_cur < min_speed_kmh:
             continue

@@ -102,6 +102,31 @@ class SliceR1DetectorsTests(unittest.TestCase):
             self.assertFalse(rep["ok"])
             self.assertTrue(any("cockpit_flip_flop:FER_F142_10" in f for f in rep["failures"]), rep)
 
+    def test_pose_coherence_allows_intentional_camera_switch_and_rejects_uncommanded_jitter(self) -> None:
+        vp = _load_module("verify_pose_coherence_r1_sw", TOOLS_DIR / "verify-pose-coherence.py")
+        # Positive control: intentional BACK camera switch (Bumper -> Chase, 6.6m step) must pass.
+        samples_ok = [
+            {"frame": 100, "car": "FER_F142_10", "speed_kmh": 150.0, "cockpit": 0, "camera_switch": False,
+             "car_pos": [10.0, 0.0, 0.0], "cam_eye": [11.45, 1.06, 0.62]},
+            {"frame": 101, "car": "FER_F142_10", "speed_kmh": 150.2, "cockpit": 0, "camera_switch": False,
+             "car_pos": [10.7, 0.0, 0.0], "cam_eye": [12.15, 1.06, 0.62]},
+            {"frame": 102, "car": "FER_F142_10", "speed_kmh": 150.4, "cockpit": 0, "camera_switch": True,
+             "car_pos": [11.4, 0.0, 0.0], "cam_eye": [6.82, 1.88, -1.94]},
+            {"frame": 103, "car": "FER_F142_10", "speed_kmh": 150.6, "cockpit": 0, "camera_switch": False,
+             "car_pos": [12.1, 0.0, 0.0], "cam_eye": [7.52, 1.88, -1.94]},
+            {"frame": 104, "car": "FER_F142_10", "speed_kmh": 150.8, "cockpit": 0, "camera_switch": False,
+             "car_pos": [12.8, 0.0, 0.0], "cam_eye": [8.22, 1.88, -1.94]},
+        ]
+        rep_ok = vp.check_pose_trace(samples_ok)
+        self.assertEqual(rep_ok["failures"], [], rep_ok)
+
+        # Negative control: uncommanded 0.05m jitter on a non-switch frame must STILL FAIL!
+        samples_bad = [dict(s) for s in samples_ok]
+        samples_bad[2]["camera_switch"] = False
+        samples_bad[2]["cam_eye"] = [12.80, 1.06, 0.62]  # 0.05m offset vs expected 12.85
+        rep_bad = vp.check_pose_trace(samples_bad)
+        self.assertTrue(any("pose_acceleration_jitter:FER_F142_10" in f for f in rep_bad["failures"]), rep_bad)
+
 
 if __name__ == "__main__":
     unittest.main()

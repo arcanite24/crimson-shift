@@ -4,16 +4,70 @@
 #pragma once
 
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "native_renderer/ui4_bridge/ui4_command_recorder.h"
 #include "native_renderer/ui4_bridge/ui4_texture_registry.h"
 
 namespace crimson::native_renderer::ui4_bridge {
+
+// Decodes Xbox 360 PPC register-passed 24-byte D3DVIEWPORT9 (verified TU4 sub_82342550):
+//   r4 = (X << 32) | Y, r5 = (Width << 32) | Height, r6 = (MinZ_bits << 32) | MaxZ_bits.
+inline void DecodePpcViewportRegisters(uint64_t r4, uint64_t r5, uint64_t r6,
+                                       float& out_x, float& out_y,
+                                       float& out_w, float& out_h,
+                                       float& out_min_z, float& out_max_z) noexcept {
+  out_x = static_cast<float>(static_cast<uint32_t>(r4 >> 32));
+  out_y = static_cast<float>(static_cast<uint32_t>(r4 & 0xFFFFFFFFu));
+  out_w = static_cast<float>(static_cast<uint32_t>(r5 >> 32));
+  out_h = static_cast<float>(static_cast<uint32_t>(r5 & 0xFFFFFFFFu));
+  out_min_z = std::bit_cast<float>(static_cast<uint32_t>(r6 >> 32));
+  out_max_z = std::bit_cast<float>(static_cast<uint32_t>(r6 & 0xFFFFFFFFu));
+}
+
+// Verified FM4 TU4 DigitalGauge offscreen RTT sizes:
+//   512x288  = DigitalGaugeTexture   (race, sub_823CBEE0)
+//   1024x576 = DigitalGaugeTextureUI (Autovista SLOD, sub_824D1EB8)
+inline bool IsDigitalGaugeRtDimensions(uint32_t w, uint32_t h) noexcept {
+  return (w == 512u && h == 288u) || (w == 1024u && h == 576u);
+}
+
+// Binds the active WMV9 RGBA frame (or a 1x1 opaque-black placeholder while frame 0
+// decodes) directly under CTextureResource* key `res_va` so stage 0 never inherits a
+// stale icon texture. Returns true if an upload/registration occurred.
+inline bool BindWmvTextureToResourceKey(Ui4TextureRegistry& reg, uint64_t res_key,
+                                        uint16_t width, uint16_t height,
+                                        const std::vector<uint8_t>& rgba,
+                                        uint32_t frame_id, uint32_t& last_uploaded_frame,
+                                        const std::string& label) {
+  if (res_key == 0u) return false;
+  RegisteredUi4Texture existing{};
+  const bool has_raw = reg.Resolve(res_key, existing) && existing.kind == SHIFT_UI4_TEX_RAW_RGBA;
+  if (!rgba.empty() && width > 0u && height > 0u &&
+      rgba.size() >= static_cast<size_t>(width) * static_cast<size_t>(height) * 4u) {
+    if (!has_raw || last_uploaded_frame != frame_id || frame_id == 0u) {
+      reg.RegisterRawRgba(res_key, width, height, rgba, /*is_srgb=*/false,
+                          label.empty() ? "fm4_wmv" : label, false);
+      last_uploaded_frame = frame_id;
+      return true;
+    }
+    return false;
+  }
+  if (!has_raw) {
+    std::vector<uint8_t> black_1x1 = {0u, 0u, 0u, 255u};
+    reg.RegisterRawRgba(res_key, 1u, 1u, std::move(black_1x1), /*is_srgb=*/false,
+                        label.empty() ? "fm4_wmv_frame0_black" : label, false);
+    last_uploaded_frame = 0u;
+    return true;
+  }
+  return false;
+}
 
 // Clean-room big-endian guest struct decoders matching Wave P2-0 verified TU4 layouts.
 struct DecodedGuestLight9 {

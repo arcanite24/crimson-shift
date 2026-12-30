@@ -80,6 +80,61 @@ inline constexpr uint32_t kCarPresUnifiedVtable = 0x821578BCu;
 inline constexpr uint32_t kCarPresRefCountedVtable = 0x82007B6Cu;
 inline constexpr uint32_t kCarPresShowroomVtable = 0x82280204u;
 inline constexpr uint32_t kCarPresDeferredVtable = 0x8214CA14u;
+inline constexpr uint32_t kCarPresDeferredVtable2 = 0x820074C4u;
+inline constexpr uint32_t kCarPresDeferredVtable3 = 0x82256D80u;
+
+inline bool IsFm4CarPresDeferredVtable(uint32_t vtbl) noexcept {
+  return vtbl == kCarPresDeferredVtable || vtbl == kCarPresDeferredVtable2 ||
+         vtbl == kCarPresDeferredVtable3;
+}
+
+// Verified FM4 TU4 driving camera vtables (vt[3] Update & vt[2] OnDeactivate,
+// RTTI verified in default_tu4.bin):
+inline constexpr uint32_t kCamCockpitVtable = 0x820581ACu;
+inline constexpr uint32_t kCamDriverVtable = 0x82004D0Cu;
+inline constexpr uint32_t kCamFollowVtable = 0x82057F4Cu;
+inline constexpr uint32_t kCamFollowLowVtable = 0x820049F4u;
+inline constexpr uint32_t kCamFollowHighVtable = 0x82004C8Cu;
+inline constexpr uint32_t kCamBumperHighVtable = 0x82004B7Cu;
+inline constexpr uint32_t kCamHoodVtable = 0x82004E44u;
+inline constexpr uint32_t kCamAnimPlayerVtable = 0x8205813Cu;
+
+inline bool IsFm4CockpitCameraVtable(uint32_t vtbl) noexcept {
+  return vtbl == kCamCockpitVtable || vtbl == kCamDriverVtable;
+}
+
+// Decodes a 60 Hz presentation-latched 4x4 row-major chassis world matrix from
+// CCarPresentation_Unified + 912 (kCarPresWorldMatOfs, written by sub_822E4DC8).
+// Undoes pres+4496 = diag(+1, +1, -1, +1) Z-reflection before orthonormalizing.
+inline bool DecodeCarPresWorldMat(const float m[16], double out_guest_pos[3],
+                                  float out_guest_rx[3], float out_guest_ry[3],
+                                  float out_guest_rz[3]) noexcept {
+  for (int i = 0; i < 16; ++i) {
+    if (!std::isfinite(m[i])) return false;
+  }
+  const float rlen2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+  if (rlen2 < 0.25f || rlen2 > 2.25f) return false;
+  const float cx = m[1] * m[6] - m[2] * m[5];
+  const float cy = m[2] * m[4] - m[0] * m[6];
+  const float cz = m[0] * m[5] - m[1] * m[4];
+  const float det = cx * m[8] + cy * m[9] + cz * m[10];
+  if (std::fabs(det) < 0.5f || std::fabs(det) > 1.5f) return false;
+  const float z_undo = (det < 0.0f) ? -1.0f : 1.0f;
+
+  out_guest_pos[0] = double(m[12]);
+  out_guest_pos[1] = double(m[13]);
+  out_guest_pos[2] = double(m[14]);
+  out_guest_rx[0] = m[0];
+  out_guest_rx[1] = m[1];
+  out_guest_rx[2] = m[2];
+  out_guest_ry[0] = m[4];
+  out_guest_ry[1] = m[5];
+  out_guest_ry[2] = m[6];
+  out_guest_rz[0] = m[8] * z_undo;
+  out_guest_rz[1] = m[9] * z_undo;
+  out_guest_rz[2] = m[10] * z_undo;
+  return true;
+}
 
 inline bool IsFm4CarPresVtable(uint32_t vtbl) {
   return vtbl == kCarPresUnifiedVtable || vtbl == kCarPresRefCountedVtable ||
@@ -345,7 +400,7 @@ inline uint32_t UnwrapCarPresentation(uint32_t iface_addr, ReadU32Fn&& read_u32)
   if (iface_addr < 0x10000u) return 0u;
   uint32_t vtbl = 0u;
   if (!read_u32(iface_addr, vtbl)) return 0u;
-  if (vtbl == kCarPresDeferredVtable) {
+  if (IsFm4CarPresDeferredVtable(vtbl)) {
     uint32_t inner = 0u;
     if (!read_u32(iface_addr + 4u, inner) || inner < 0x10000u) return 0u;
     if (!read_u32(inner, vtbl)) return 0u;
@@ -465,13 +520,16 @@ inline bool ExtractFm4CarDamage(uint32_t car_model_addr, float body_dirt, ReadU3
 }
 
 // Extracts up to 16 live race cars from CRaceSession + 104/+108 (TU v4).
-// Uses exact CPhysicsBody (dyn - 2400) CG + R * local_origin_offset (-2064)
-// and FM4's verified 1056 B wheel stride (dyn + 3760 + w * 1056).
+// Uses 60 Hz presentation-latched CCarPresentation_Unified + 912 (kCarPresWorldMatOfs,
+// matching the guest presentation camera v_guest to eliminate 360 Hz physics/camera
+// desync jitter!), falling back to CPhysicsBody (dyn - 2400) CG + R * local_origin_offset
+// only before presentation matrices initialize. Wheel stride is FM4's verified 1056 B.
 template <typename ReadU32Fn, typename ReadU8Fn, typename ReadF32Fn>
-inline bool ExtractFm4RaceCars(uint32_t race_session_addr, ReadU32Fn&& read_u32,
-                               ReadU8Fn&& read_u8, ReadF32Fn&& read_f32, bool negate_world_z,
-                               std::vector<Fm4ExtractedCar>& out_cars,
-                               CoherentSimPoseSnapshot* out_pose_snap = nullptr) {
+inline bool ExtractFm4RaceCars(
+    uint32_t race_session_addr, ReadU32Fn&& read_u32, ReadU8Fn&& read_u8, ReadF32Fn&& read_f32,
+    bool negate_world_z, std::vector<Fm4ExtractedCar>& out_cars,
+    CoherentSimPoseSnapshot* out_pose_snap = nullptr,
+    const std::unordered_map<uint32_t, std::array<float, 16>>* latched_pres_mats = nullptr) {
   out_cars.clear();
   if (out_pose_snap) {
     out_pose_snap->car_count = 0u;
@@ -530,12 +588,81 @@ inline bool ExtractFm4RaceCars(uint32_t race_session_addr, ReadU32Fn&& read_u32,
 
     // Verified ICarDynamics[190] (sub_82821E38 -> sub_8235E838):
     //   origin_world = CG + R * local_origin_offset
-    const double wx = double(cg[0]) + double(rx[0]) * loff[0] + double(ry[0]) * loff[1] +
-                      double(rz[0]) * loff[2];
-    const double wy = double(cg[1]) + double(rx[1]) * loff[0] + double(ry[1]) * loff[1] +
-                      double(rz[1]) * loff[2];
-    const double wz = double(cg[2]) + double(rx[2]) * loff[0] + double(ry[2]) * loff[1] +
-                      double(rz[2]) * loff[2];
+    double wx = double(cg[0]) + double(rx[0]) * loff[0] + double(ry[0]) * loff[1] +
+                double(rz[0]) * loff[2];
+    double wy = double(cg[1]) + double(rx[1]) * loff[0] + double(ry[1]) * loff[1] +
+                double(rz[1]) * loff[2];
+    double wz = double(cg[2]) + double(rx[2]) * loff[0] + double(ry[2]) * loff[1] +
+                double(rz[2]) * loff[2];
+
+    // Prefer 60 Hz render-thread latched CCarPresentation_Unified::SetWorldTransform
+    // (sub_823779A8, keyed by pres_addr/car_addr and snapshotted atomically with v_guest)
+    // so chassis transforms stay temporally locked to the driving camera with 0 physics lead!
+    uint32_t pres_raw = 0u;
+    uint32_t pres_addr = 0u;
+    if (read_u32(car_addr + kCarPresentationPtrOfs, pres_raw)) {
+      pres_addr = UnwrapCarPresentation(pres_raw, read_u32);
+    }
+    bool used_pres_mat = false;
+    float pres_m[16]{};
+    bool have_latched_m = false;
+    bool have_pres_m = false;
+    if (latched_pres_mats != nullptr) {
+      auto pit = (pres_addr != 0u) ? latched_pres_mats->find(pres_addr) : latched_pres_mats->end();
+      if (pit == latched_pres_mats->end() && pres_raw != 0u) {
+        pit = latched_pres_mats->find(pres_raw);
+      }
+      if (pit == latched_pres_mats->end()) {
+        pit = latched_pres_mats->find(car_addr);
+      }
+      if (pit != latched_pres_mats->end()) {
+        std::memcpy(pres_m, pit->second.data(), sizeof(pres_m));
+        have_latched_m = true;
+        have_pres_m = true;
+      }
+    }
+    if (!have_pres_m && pres_addr != 0u) {
+      uint32_t pvtbl = 0u;
+      if (read_u32(pres_addr, pvtbl) && IsFm4CarPresVtable(pvtbl)) {
+        bool read_ok = true;
+        for (int mi = 0; mi < 16; ++mi) {
+          if (!read_f32(pres_addr + kCarPresWorldMatOfs + uint32_t(mi) * 4u, pres_m[mi])) {
+            read_ok = false;
+            break;
+          }
+        }
+        have_pres_m = read_ok;
+      }
+    }
+    if (have_pres_m) {
+      double ppos[3]{};
+      float prx[3]{}, pry[3]{}, prz[3]{};
+      if (DecodeCarPresWorldMat(pres_m, ppos, prx, pry, prz)) {
+        const double non_origin =
+            std::fabs(ppos[0]) + std::fabs(ppos[1]) + std::fabs(ppos[2]);
+        const double ddx = ppos[0] - wx;
+        const double ddy = ppos[1] - wy;
+        const double ddz = ppos[2] - wz;
+        const double dist2 = ddx * ddx + ddy * ddy + ddz * ddz;
+        // When atomically latched alongside v_guest on the render thread, trust the
+        // latched matrix even if 360 Hz physics ran ahead during a frame stall; only
+        // guard against uninitialized (0,0,0) matrices.
+        const bool sane = have_latched_m ? (non_origin > 1e-3 || dist2 < 25.0)
+                                         : (dist2 < 25.0);
+        if (sane) {
+          wx = ppos[0];
+          wy = ppos[1];
+          wz = ppos[2];
+          for (int k = 0; k < 3; ++k) {
+            rx[k] = prx[k];
+            ry[k] = pry[k];
+            rz[k] = prz[k];
+          }
+          used_pres_mat = true;
+        }
+      }
+    }
+    (void)used_pres_mat;
 
     std::string media_name;
     (void)fm4_world_oids::ReadGuestStdString(car_addr + kCarMediaNameStrOfs, read_u32, read_u8,
@@ -546,6 +673,7 @@ inline bool ExtractFm4RaceCars(uint32_t race_session_addr, ReadU32Fn&& read_u32,
 
     Fm4ExtractedCar ec{};
     ec.car_addr = car_addr;
+    ec.pres_addr = pres_addr;
     ShiftCarState& cs = ec.state;
     cs.stable_id = uint64_t(car_addr);
     cs.car_id = int32_t(raw_slot);
@@ -665,10 +793,6 @@ inline bool ExtractFm4RaceCars(uint32_t race_session_addr, ReadU32Fn&& read_u32,
     cs.brake_glow_rear = max_rear_bt;
 
     // Presentation, paint, lights, damage, digital gauge, livery:
-    uint32_t pres_raw = 0u;
-    if (read_u32(car_addr + kCarPresentationPtrOfs, pres_raw)) {
-      ec.pres_addr = UnwrapCarPresentation(pres_raw, read_u32);
-    }
     if (ec.pres_addr) {
       ReadFm4CarPaintFromPres(ec.pres_addr, read_u32, read_u8, read_f32, cs);
       uint32_t model_ptr = 0u;

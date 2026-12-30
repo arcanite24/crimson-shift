@@ -65,15 +65,24 @@ constexpr uint32_t kFfProjOffset = 1136u;
 constexpr uint32_t kMaxUi4CaptureVerts = 16384u;
 constexpr uint32_t kMaxUi4CaptureIndices = 65536u;
 
-// Per-thread guard tracking active CDigitalGauge pass (emits pass_mode = 1).
-thread_local uint32_t g_tl_digital_gauge_depth = 0u;
+// Render-thread tracking of active CD3D9GraphicsDevice RT0 & viewport dimensions.
+// Verified TU4 layout:
+//   CFixedFunctionRendererX360 + 32  -> CD3D9GraphicsDevice* (vt=0x82143604)
+//   CD3D9GraphicsDevice + 152        -> CSurface* (m_RenderTargets[0], sub_822DC490)
+//   CSurface + 4 = width, + 8 = height (sub_82876410 / sub_82999FA8 / sub_8243ABD8)
+// DigitalGaugeTexture (race 512x288) and DigitalGaugeTextureUI (Autovista 1024x576)
+// render on the render thread and are isolated into pass_mode=1 (0xD1617A16).
+constexpr uint32_t kFfDevicePtrOffset = 32u;
+constexpr uint32_t kD3dDevRt0SurfaceOffset = 152u;
+constexpr uint32_t kCSurfaceWidthOffset = 4u;
+constexpr uint32_t kCSurfaceHeightOffset = 8u;
+constexpr uint32_t kTexResourceCTexPtrOffset = 192u;
+constexpr uint32_t kCTexD3D9PtrOffset = 4u;
 
-struct ScopedDigitalGaugePass {
-  ScopedDigitalGaugePass() noexcept { ++g_tl_digital_gauge_depth; }
-  ~ScopedDigitalGaugePass() noexcept {
-    if (g_tl_digital_gauge_depth > 0u) --g_tl_digital_gauge_depth;
-  }
-};
+thread_local uint32_t g_tl_rt0_w = 0u;
+thread_local uint32_t g_tl_rt0_h = 0u;
+thread_local uint32_t g_tl_vp_w = 0u;
+thread_local uint32_t g_tl_vp_h = 0u;
 
 inline bool IsPlausibleGuestVa(uint32_t va, uint32_t size) noexcept {
   if (va < 0x00010000u || size == 0u) return false;
@@ -337,11 +346,13 @@ inline void RegisterGuestTextureIfNeeded(uint8_t* base, uint32_t res_va,
 struct ObservedWmvState {
   std::mutex mutex;
   uint32_t cwm_va = 0u;
+  uint32_t active_dst_d3dtex = 0u;
   uint32_t last_converted_frames = 0u;
   uint16_t width = 0u;
   uint16_t height = 0u;
   std::string path;
   std::vector<uint8_t> rgba;
+  std::unordered_map<uint64_t, uint32_t> uploaded_frame_by_res_key;
 };
 
 ObservedWmvState& WmvState() {
@@ -408,11 +419,40 @@ void CaptureGuestWmvFrame(uint32_t self_va, uint8_t* base) {
     st.width = static_cast<uint16_t>(yw);
     st.height = static_cast<uint16_t>(yh);
     st.path = wmv_path;
-    st.rgba = rgba;
+    st.rgba = std::move(rgba);
   }
-  Ui4PassiveBridge::Instance().textures().RegisterRawRgba(
-      static_cast<uint64_t>(self_va), static_cast<uint16_t>(yw), static_cast<uint16_t>(yh),
-      std::move(rgba), /*is_srgb=*/false, wmv_path.empty() ? "fm4_wmv" : wmv_path, false);
+}
+
+void RecordGuestWmvRenderTarget(uint32_t cwm_va, uint32_t dst_d3dtex, uint8_t* base) {
+  CaptureGuestWmvFrame(cwm_va, base);
+  if (dst_d3dtex != 0u) {
+    auto& st = WmvState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    st.cwm_va = cwm_va;
+    st.active_dst_d3dtex = dst_d3dtex;
+  }
+}
+
+inline void QueryActiveRenderThreadRtDims(uint8_t* base, uint32_t ff_self_va,
+                                          uint32_t& out_w, uint32_t& out_h) noexcept {
+  out_w = 0u;
+  out_h = 0u;
+  const uint32_t dev_va = LoadBe32(base, ff_self_va + kFfDevicePtrOffset);
+  if (dev_va != 0u) {
+    const uint32_t surf_va = LoadBe32(base, dev_va + kD3dDevRt0SurfaceOffset);
+    if (surf_va != 0u) {
+      out_w = LoadBe32(base, surf_va + kCSurfaceWidthOffset);
+      out_h = LoadBe32(base, surf_va + kCSurfaceHeightOffset);
+    }
+  }
+  if (out_w == 0u || out_h == 0u) {
+    out_w = g_tl_rt0_w;
+    out_h = g_tl_rt0_h;
+  }
+  if (out_w == 0u || out_h == 0u) {
+    out_w = g_tl_vp_w;
+    out_h = g_tl_vp_h;
+  }
 }
 
 }  // namespace
@@ -488,13 +528,14 @@ REX_FUNC(__imp__sub_8287A640);  // [48] ResetState
 REX_FUNC(__imp__sub_82869820);  // Load
 REX_FUNC(__imp__sub_82865E28);  // ~dtor
 
-// CDigitalGauge (vt=0x82006664)
-REX_FUNC(__imp__sub_8251BB50);  // RenderGauge
-REX_FUNC(__imp__sub_824D1EB8);  // DigitalGaugeTexture render entry
+// CD3D9GraphicsDevice (vt=0x82143604) render-thread RT0 tracking for DigitalGauge RTT isolation
+REX_FUNC(__imp__sub_822DC490);  // CD3D9GraphicsDevice::SetRenderTarget (vt[51])
 
 // CWMVMovie (vt=0x82159DBC) & CUIMovieRenderer (vt=0x820025D8)
 REX_FUNC(__imp__sub_8298F8E8);  // CWMVMovie::Open
 REX_FUNC(__imp__sub_8298FB40);  // CWMVMovie::RenderFrame
+REX_FUNC(__imp__sub_82992048);  // CWMVMovie::RenderToTexture (vt[21])
+REX_FUNC(__imp__sub_8298FFA8);  // CWMVMovie::RenderYuvToD3DTexture
 REX_FUNC(__imp__sub_82988B10);  // CWMVMovie::Stop
 REX_FUNC(__imp__sub_824AE8B0);  // CUIMovieRenderer::Render
 
@@ -514,10 +555,41 @@ REX_FUNC(sub_823857E8) {  // [5] BeginRender (+948=1, +1201=1)
   auto& b = Ui4PassiveBridge::Instance();
   if (b.IsCaptureEnabled()) {
     const uint32_t clear_argb = LoadBe32(base, ctx.r3.u32 + kFfClearColorOffset);
-    const uint32_t rt_mode = (g_tl_digital_gauge_depth > 0u) ? 1u : 0u;
-    b.recorder().BeginRender(false, rt_mode, clear_argb);
+    uint32_t rt_w = 0u;
+    uint32_t rt_h = 0u;
+    QueryActiveRenderThreadRtDims(base, ctx.r3.u32, rt_w, rt_h);
+    const bool rt_is_gauge = IsDigitalGaugeRtDimensions(rt_w, rt_h);
+    const bool vp_is_gauge = IsDigitalGaugeRtDimensions(g_tl_vp_w, g_tl_vp_h);
+    const uint32_t eff_w = rt_is_gauge ? rt_w : (vp_is_gauge ? g_tl_vp_w : rt_w);
+    const uint32_t eff_h = rt_is_gauge ? rt_h : (vp_is_gauge ? g_tl_vp_h : rt_h);
+    const uint32_t rt_mode = (rt_is_gauge || vp_is_gauge) ? 1u : 0u;
+    if (rt_mode == 1u) {
+      static std::atomic<uint32_t> s_logged_gauge_dim{0u};
+      const uint32_t dim_sig = (eff_w << 16) | eff_h;
+      if (s_logged_gauge_dim.exchange(dim_sig, std::memory_order_relaxed) != dim_sig) {
+        REXLOG_INFO("UI4 DigitalGauge RTT isolated on render thread -> pass_mode=1 ({}x{})",
+                    eff_w, eff_h);
+      }
+    }
+    b.recorder().BeginRender(false, rt_mode, clear_argb, eff_w, eff_h);
   }
   __imp__sub_823857E8(ctx, base);
+}
+
+REX_FUNC(sub_822DC490) {  // CD3D9GraphicsDevice::SetRenderTarget (vt=0x82143604 [51])
+  if (ctx.r4.u32 == 0u) {
+    const uint32_t surf_va = (ctx.r5.u32 != 0u) ? LoadBe32(base, ctx.r5.u32) : 0u;
+    const uint32_t rt_w = (surf_va != 0u) ? LoadBe32(base, surf_va + kCSurfaceWidthOffset) : 0u;
+    const uint32_t rt_h = (surf_va != 0u) ? LoadBe32(base, surf_va + kCSurfaceHeightOffset) : 0u;
+    g_tl_rt0_w = rt_w;
+    g_tl_rt0_h = rt_h;
+    auto& b = Ui4PassiveBridge::Instance();
+    if (b.IsCaptureEnabled() && rt_w > 0u && rt_h > 0u) {
+      const uint32_t rt_mode = IsDigitalGaugeRtDimensions(rt_w, rt_h) ? 1u : 0u;
+      b.recorder().SyncRenderTarget(rt_mode, rt_w, rt_h);
+    }
+  }
+  __imp__sub_822DC490(ctx, base);
 }
 
 REX_FUNC(sub_822CEB28) {  // [6] EndRender (+1201=0)
@@ -753,9 +825,44 @@ REX_FUNC(sub_82342270) {  // SetTexture
     const uint32_t stage = ctx.r4.u32;
     const uint32_t wrapper_va = ctx.r5.u32;
     const uint32_t res_va = wrapper_va != 0u ? LoadBe32(base, wrapper_va + 28u) : 0u;
+    const uint32_t ctex_va =
+        res_va != 0u ? LoadBe32(base, res_va + kTexResourceCTexPtrOffset) : 0u;
+    const uint32_t d3dtex_va =
+        ctex_va != 0u ? LoadBe32(base, ctex_va + kCTexD3D9PtrOffset) : 0u;
+
+    bool matched_wmv_d3dtex = false;
+    {
+      auto& st = WmvState();
+      std::lock_guard<std::mutex> lock(st.mutex);
+      matched_wmv_d3dtex = (d3dtex_va != 0u && d3dtex_va == st.active_dst_d3dtex);
+    }
+
     DecodedGuestTextureResource decoded{};
-    RegisterGuestTextureIfNeeded(base, res_va, decoded);
-    b.recorder().SetTexture(false, stage, static_cast<uint64_t>(res_va), decoded.ready);
+    bool tex_ready = false;
+    if (!matched_wmv_d3dtex) {
+      RegisterGuestTextureIfNeeded(base, res_va, decoded);
+      tex_ready = decoded.ready;
+    }
+
+    bool is_wmv_target = matched_wmv_d3dtex;
+    if (!is_wmv_target && res_va != 0u) {
+      RegisteredUi4Texture existing{};
+      if (b.textures().Resolve(static_cast<uint64_t>(res_va), existing) &&
+          existing.kind == SHIFT_UI4_TEX_MOVIE_YUV) {
+        is_wmv_target = true;
+      }
+    }
+
+    if (is_wmv_target && res_va != 0u) {
+      auto& st = WmvState();
+      std::lock_guard<std::mutex> lock(st.mutex);
+      auto& last_up = st.uploaded_frame_by_res_key[static_cast<uint64_t>(res_va)];
+      (void)BindWmvTextureToResourceKey(b.textures(), static_cast<uint64_t>(res_va), st.width,
+                                        st.height, st.rgba, st.last_converted_frames, last_up,
+                                        st.path);
+      tex_ready = true;
+    }
+    b.recorder().SetTexture(false, stage, static_cast<uint64_t>(res_va), tex_ready);
   }
   __imp__sub_82342270(ctx, base);
 }
@@ -871,18 +978,17 @@ REX_FUNC(sub_823998F8) {  // SetProjTransform
   }
 }
 
-REX_FUNC(sub_82877C98) {  // SetViewport
+REX_FUNC(sub_82877C98) {  // SetViewport (D3DVIEWPORT9 passed by value in r4/r5/r6)
   auto& b = Ui4PassiveBridge::Instance();
   if (b.IsCaptureEnabled()) {
-    const uint32_t vp_va = ctx.r4.u32;
-    if (SafeHostPtr(base, vp_va, 24u) != nullptr) {
-      const float x = static_cast<float>(LoadBe32(base, vp_va + 0u));
-      const float y = static_cast<float>(LoadBe32(base, vp_va + 4u));
-      const float w = static_cast<float>(LoadBe32(base, vp_va + 8u));
-      const float h = static_cast<float>(LoadBe32(base, vp_va + 12u));
-      const float min_z = LoadBeF32(base, vp_va + 16u);
-      const float max_z = LoadBeF32(base, vp_va + 20u);
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f, min_z = 0.0f, max_z = 1.0f;
+    DecodePpcViewportRegisters(ctx.r4.u64, ctx.r5.u64, ctx.r6.u64, x, y, w, h, min_z, max_z);
+    if (w > 0.0f && h > 0.0f && w <= 4096.0f && h <= 4096.0f) {
+      g_tl_vp_w = static_cast<uint32_t>(w);
+      g_tl_vp_h = static_cast<uint32_t>(h);
       b.recorder().SetViewport(false, x, y, w, h, min_z, max_z);
+      const uint32_t vp_rt_mode = IsDigitalGaugeRtDimensions(g_tl_vp_w, g_tl_vp_h) ? 1u : 0u;
+      b.recorder().SyncRenderTarget(vp_rt_mode, g_tl_vp_w, g_tl_vp_h);
     }
   }
   __imp__sub_82877C98(ctx, base);
@@ -918,17 +1024,6 @@ REX_FUNC(sub_82865E28) {  // CTextureResource::~dtor
   __imp__sub_82865E28(ctx, base);
 }
 
-// CDigitalGauge pass_mode=1 scoping (418 digitalgauge/dash_*.bgf RTTs)
-REX_FUNC(sub_8251BB50) {  // CDigitalGauge::Render
-  ScopedDigitalGaugePass guard;
-  __imp__sub_8251BB50(ctx, base);
-}
-
-REX_FUNC(sub_824D1EB8) {  // DigitalGaugeTexture render
-  ScopedDigitalGaugePass guard;
-  __imp__sub_824D1EB8(ctx, base);
-}
-
 // CWMVMovie & CUIMovieRenderer (native WMV9 FMV + UI4 texture capture)
 REX_FUNC(sub_8298F8E8) {  // CWMVMovie::Open
   const uint32_t self_va = ctx.r3.u32;
@@ -958,7 +1053,37 @@ REX_FUNC(sub_8298FB40) {  // CWMVMovie::RenderFrame
   }
 }
 
+REX_FUNC(sub_82992048) {  // CWMVMovie::RenderToTexture (vt[21], r3=CWMVMovie*, r4=dst_d3dtex*)
+  auto& b = Ui4PassiveBridge::Instance();
+  if (b.IsCaptureEnabled()) {
+    RecordGuestWmvRenderTarget(ctx.r3.u32, ctx.r4.u32, base);
+    if (b.ShouldElideXenosUi4Draw()) return;
+  }
+  __imp__sub_82992048(ctx, base);
+}
+
+REX_FUNC(sub_8298FFA8) {  // CWMVMovie::RenderYuvToD3DTexture (r3=CWMVMovie*, r4=dst_d3dtex*)
+  auto& b = Ui4PassiveBridge::Instance();
+  if (b.IsCaptureEnabled()) {
+    RecordGuestWmvRenderTarget(ctx.r3.u32, ctx.r4.u32, base);
+    if (b.ShouldElideXenosUi4Draw()) return;
+  }
+  __imp__sub_8298FFA8(ctx, base);
+}
+
 REX_FUNC(sub_82988B10) {  // CWMVMovie::Stop
+  {
+    auto& st = WmvState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    st.cwm_va = 0u;
+    st.active_dst_d3dtex = 0u;
+    st.last_converted_frames = 0u;
+    st.width = 0u;
+    st.height = 0u;
+    st.path.clear();
+    st.rgba.clear();
+    st.uploaded_frame_by_res_key.clear();
+  }
   ftb::CloseNativeFmv();
   __imp__sub_82988B10(ctx, base);
 }

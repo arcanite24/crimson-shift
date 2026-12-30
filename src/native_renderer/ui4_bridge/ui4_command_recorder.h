@@ -159,6 +159,8 @@ struct RecordedMapDraw {
 struct RecordedUi4Command {
   ShiftUi4CmdOpcode opcode = SHIFT_UI4_CMD_BEGIN_PASS;
   uint32_t pass_rt_mode = 0;
+  uint32_t pass_rt_width = 0;
+  uint32_t pass_rt_height = 0;
   uint32_t pass_clear_argb = 0;
   float clear_depth_value = 0.0f;
   uint8_t clear_stencil = 0;
@@ -196,7 +198,9 @@ class Ui4CommandRecorder {
   void ResetFrame(uint32_t frame_index, uint32_t canvas_w = 1280, uint32_t canvas_h = 720);
 
   // Fixed-function pass & command-group ring lifecycle
-  void BeginRender(bool is_cmd, uint32_t rt_mode = 0, uint32_t clear_argb = 0);
+  void BeginRender(bool is_cmd, uint32_t rt_mode = 0, uint32_t clear_argb = 0,
+                   uint32_t rt_width = 0, uint32_t rt_height = 0);
+  void SyncRenderTarget(uint32_t rt_mode, uint32_t rt_width, uint32_t rt_height);
   void EndRender(bool is_cmd);
   void ClearDepth(bool is_cmd, float depth_value = 0.0f, bool clear_stencil = false,
                   uint8_t stencil_value = 0u);
@@ -320,6 +324,9 @@ class Ui4CommandRecorder {
   std::array<std::vector<RecordedUi4Command>, SHIFT_UI4_CMD_GROUP_RING_SIZE> cmd_committed_ring_{};
   std::array<bool, SHIFT_UI4_CMD_GROUP_RING_SIZE> cmd_slot_recording_{};
   uint32_t imm_pass_depth_ = 0;
+  uint32_t imm_active_rt_mode_ = 0;
+  uint32_t imm_active_rt_w_ = 0;
+  uint32_t imm_active_rt_h_ = 0;
   std::vector<RecordedUi4Command> imm_staging_commands_;
 
   uint64_t active_overlay_cmdbuf_ = 0;

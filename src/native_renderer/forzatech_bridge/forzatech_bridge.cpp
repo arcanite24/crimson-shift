@@ -20,9 +20,11 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -137,6 +139,9 @@ REXCVAR_DEFINE_BOOL(crimson_native_negate_world_z, false, "Crimson Native Render
 REXCVAR_DEFINE_UINT32(crimson_native_vrs, 0, "Crimson Native Renderer",
                       "Variable Rate Shading (0=Off, 1=On)")
     .range(0u, 1u)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_STRING(crimson_native_pose_trace_path, "", "Crimson Native Renderer",
+                      "Optional JSON output path for per-frame car/camera pose coherence trace")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_UINT32(crimson_native_hdr_aa, 0, "Crimson Native Renderer",
                       "HDR AA Resolve mode (0=LinearMSAA, 1=TonemapMSAA, 2=TAA, 3=UpscalerNativeAA)")
@@ -785,12 +790,89 @@ struct ObservedCameraState {
   float proj_mat[16]{};
   uint64_t frame_stamp = 0u;
   bool valid = false;
+  std::unordered_map<uint32_t, std::array<float, 16>> latched_car_pres_mats;
+  uint64_t latched_car_stamp = 0u;
+  bool latched_cockpit_active = false;
+  uint32_t latched_cam_vtbl = 0u;
+  uint64_t latched_cam_deactivate_seq = 0u;
   float mirror_view_mat[16]{};
   float mirror_proj_mat[16]{};
   uint64_t mirror_stamp = 0u;
   bool mirror_valid = false;
 };
 ObservedCameraState g_obs_cam{};
+
+// Live render-thread car world transforms captured directly from
+// CCarPresentation_Unified::SetWorldTransform (sub_823779A8, vt[8], 100% virtual).
+// Snapshotted atomically into g_obs_cam.latched_car_pres_mats alongside v_guest!
+std::mutex g_rt_car_mats_mtx;
+std::unordered_map<uint32_t, std::array<float, 16>> g_rt_car_world_mats;
+
+// Guest-authoritative active driving camera vtable (verified TU4 sub_82378C20 / sub_82682278).
+std::atomic<bool> g_guest_cockpit_cam_active{false};
+std::atomic<uint32_t> g_guest_active_cam_vtbl{0u};
+std::atomic<uint64_t> g_guest_cam_update_seq{0u};
+std::atomic<uint64_t> g_guest_cam_deactivate_seq{0u};
+
+struct PoseTraceSample {
+  uint64_t frame = 0u;
+  std::string car;
+  double car_pos[3]{};
+  double cam_eye[3]{};
+  float speed_kmh = 0.0f;
+  uint8_t cockpit = 0u;
+  bool camera_switch = false;
+  uint32_t cam_vtbl = 0u;
+};
+
+struct PoseTraceRecorder {
+  std::mutex mtx;
+  std::vector<PoseTraceSample> samples;
+  uint64_t last_seen_deactivate_seq = 0u;
+  uint32_t last_cam_vtbl = 0u;
+
+  void RecordAndMaybeFlush(const PoseTraceSample& s, const std::string& path_str) {
+    if (path_str.empty()) return;
+    std::lock_guard<std::mutex> lock(mtx);
+    if (samples.size() < 4096u) {
+      samples.push_back(s);
+    }
+    if ((samples.size() % 30u) == 0u) {
+      FlushLocked(path_str);
+    }
+  }
+
+  void Flush(const std::string& path_str) {
+    if (path_str.empty()) return;
+    std::lock_guard<std::mutex> lock(mtx);
+    if (!samples.empty()) FlushLocked(path_str);
+  }
+
+  void FlushLocked(const std::string& path_str) const {
+    std::error_code ec;
+    const std::filesystem::path p(path_str);
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+    std::ofstream f(p, std::ios::out | std::ios::trunc);
+    if (!f) return;
+    f << "{\"samples\":[\n";
+    for (size_t i = 0; i < samples.size(); ++i) {
+      const auto& s = samples[i];
+      char buf[512];
+      std::snprintf(
+          buf, sizeof(buf),
+          "  {\"frame\":%llu,\"car\":\"%s\",\"car_pos\":[%.5f,%.5f,%.5f],"
+          "\"cam_eye\":[%.5f,%.5f,%.5f],\"speed_kmh\":%.2f,\"cockpit\":%u,"
+          "\"camera_switch\":%s,\"cam_vtbl\":\"0x%08X\"}%s\n",
+          static_cast<unsigned long long>(s.frame), s.car.c_str(), s.car_pos[0], s.car_pos[1],
+          s.car_pos[2], s.cam_eye[0], s.cam_eye[1], s.cam_eye[2], s.speed_kmh,
+          static_cast<unsigned>(s.cockpit), s.camera_switch ? "true" : "false", s.cam_vtbl,
+          (i + 1u < samples.size()) ? "," : "");
+      f << buf;
+    }
+    f << "]}\n";
+  }
+};
+PoseTraceRecorder g_pose_trace{};
 
 // Track whether the current thread is inside a main-camera CTrackPresentation::Render pass.
 thread_local uint32_t g_tl_main_track_addr = 0u;
@@ -892,6 +974,7 @@ class BridgeImpl {
       gs->SetNativeSceneBridge(nullptr);
     }
     OnDeviceShutdown();
+    g_pose_trace.Flush(REXCVAR_GET(crimson_native_pose_trace_path));
     graphics_system_ = nullptr;
     installed_ = false;
   }
@@ -903,12 +986,23 @@ class BridgeImpl {
 
     float v_guest[16]{}, p_guest[16]{};
     bool cam_valid = false;
+    bool latched_cockpit_active = false;
+    uint32_t latched_cam_vtbl = 0u;
+    uint64_t latched_cam_deactivate_seq = 0u;
+    std::unordered_map<uint32_t, std::array<float, 16>> latched_car_mats;
     {
       std::lock_guard clk(g_obs_cam.mtx);
       if (g_obs_cam.valid && (seq <= g_obs_cam.frame_stamp + 8u)) {
         std::memcpy(v_guest, g_obs_cam.view_mat, sizeof(v_guest));
         std::memcpy(p_guest, g_obs_cam.proj_mat, sizeof(p_guest));
         cam_valid = true;
+        latched_cockpit_active = g_obs_cam.latched_cockpit_active;
+        latched_cam_vtbl = g_obs_cam.latched_cam_vtbl;
+        latched_cam_deactivate_seq = g_obs_cam.latched_cam_deactivate_seq;
+        if (g_obs_cam.latched_car_stamp == g_obs_cam.frame_stamp &&
+            !g_obs_cam.latched_car_pres_mats.empty()) {
+          latched_car_mats = g_obs_cam.latched_car_pres_mats;
+        }
       }
     }
 
@@ -1003,33 +1097,12 @@ class BridgeImpl {
             sess_paused != 0u) {
           snap.is_paused = true;
         }
-        (void)fm4_cars::ExtractFm4RaceCars(race_sess, rd_u32, rd_u8, rd_f32, neg_z,
-                                           snap.extracted_cars, nullptr);
-        const bool lockstep_now = (REXCVAR_GET(crimson_native_renderer_compare) >= 1u) ||
-                                  (dual_cap_state_.load(std::memory_order_acquire) != 0u) ||
-                                  IsParityBundleConfigured();
-        if (!lockstep_now && !snap.is_paused && g_pose_ring.publish_count() > 0u) {
-          CoherentSimPoseSnapshot interp{};
-          const uint64_t now_ns = SteadyNowNs();
-          const uint64_t sample_ns = (now_ns > 4'000'000ull) ? (now_ns - 4'000'000ull) : now_ns;
-          if (g_pose_ring.ReadInterpolated(race_sess, uint32_t(track_gen), sample_ns,
-                                           250'000'000ull, interp)) {
-            for (auto& ec : snap.extracted_cars) {
-              const auto* cp = FindCoherentCarPose(interp, uint32_t(ec.state.stable_id));
-              if (!cp) continue;
-              ec.state.position[0] = cp->position[0];
-              ec.state.position[1] = cp->position[1];
-              ec.state.position[2] = cp->position[2];
-              fm4_world_oids::BasisRowsToQuatFm4(cp->rx, cp->ry, cp->rz,
-                                                 ec.state.orientation_quat);
-              for (int k = 0; k < 3; ++k) ec.state.velocity[k] = cp->velocity[k];
-              for (int w = 0; w < 4; ++w) {
-                ec.state.wheels[w].spin_rad = cp->wheels[w].spin_rad;
-                ec.state.wheels[w].steer_rad = cp->wheels[w].steer_rad;
-              }
-            }
-          }
-        }
+        // Read race car transforms from the 60 Hz presentation-latched CCarPresentation_Unified+912
+        // matrices captured atomically alongside v_guest in ObserveTrackRenderEntry (eliminates
+        // car-only CoherentPoseRing -4 ms desync & 360 Hz physics/camera timestamp jitter!).
+        (void)fm4_cars::ExtractFm4RaceCars(
+            race_sess, rd_u32, rd_u8, rd_f32, neg_z, snap.extracted_cars, nullptr,
+            latched_car_mats.empty() ? nullptr : &latched_car_mats);
         for (auto& ec : snap.extracted_cars) {
           if (ec.pres_addr) {
             g_pres_car_registry.AttachBones(ec.pres_addr, ec.state, snap.anim_bones);
@@ -1046,50 +1119,80 @@ class BridgeImpl {
       }
 
       bool any_gauge = false;
+      const bool guest_cockpit_active =
+          cam_valid ? latched_cockpit_active
+                    : g_guest_cockpit_cam_active.load(std::memory_order_acquire);
       snap.cars.reserve(snap.extracted_cars.size());
       for (size_t i = 0; i < snap.extracted_cars.size(); ++i) {
         auto& ec = snap.extracted_cars[i];
         if (ec.gauge_tex.valid) any_gauge = true;
-        if (!snap.is_showroom && snap.valid_3d && (ec.state.is_player != 0u || i == 0u)) {
+        if (!snap.is_showroom && snap.valid_3d && (ec.state.is_player != 0u || i == 0u) &&
+            guest_cockpit_active) {
           float rx[3]{}, ry[3]{}, rz[3]{};
           QuatToBasisRows(ec.state.orientation_quat, rx, ry, rz);
-          const double dx = snap.eye_d[0] - ec.state.position[0];
-          const double dy = snap.eye_d[1] - ec.state.position[1];
-          const double dz = snap.eye_d[2] - ec.state.position[2];
-          const double lx = dx * rx[0] + dy * rx[1] + dz * rx[2];
-          const double ly = dx * ry[0] + dy * ry[1] + dz * ry[2];
-          const double lz = dx * rz[0] + dy * rz[1] + dz * rz[2];
-          if (std::fabs(lx) < 0.95 && ly > 0.25 && ly < 1.75 && std::fabs(lz) < 1.25) {
-            ec.state.is_cockpit_view = 1u;
-            snap.rearview_mirror_enabled = true;
-            bool used_guest_mirror = false;
-            float mv[16]{}, mp[16]{};
-            {
-              std::lock_guard clk(g_obs_cam.mtx);
-              if (g_obs_cam.mirror_valid && seq <= g_obs_cam.mirror_stamp + 8u) {
-                std::memcpy(mv, g_obs_cam.mirror_view_mat, sizeof(mv));
-                std::memcpy(mp, g_obs_cam.mirror_proj_mat, sizeof(mp));
-                used_guest_mirror = true;
-              }
+          ec.state.is_cockpit_view = 1u;
+          snap.rearview_mirror_enabled = true;
+          bool used_guest_mirror = false;
+          float mv[16]{}, mp[16]{};
+          {
+            std::lock_guard clk(g_obs_cam.mtx);
+            if (g_obs_cam.mirror_valid && seq <= g_obs_cam.mirror_stamp + 8u) {
+              std::memcpy(mv, g_obs_cam.mirror_view_mat, sizeof(mv));
+              std::memcpy(mp, g_obs_cam.mirror_proj_mat, sizeof(mp));
+              used_guest_mirror = true;
             }
-            if (used_guest_mirror) {
-              double mvp_d[16]{}, meye_d[3]{};
-              float mfov = 0.0f, mzn = 0.2f, mzf = 5000.0f, mp0 = 0.0f, mp1 = 0.0f;
-              if (BuildVulkanVpFromGuestView(mv, mp, neg_z, mvp_d, meye_d, mfov, mzn, mzf, mp0,
-                                             mp1)) {
-                for (int k = 0; k < 16; ++k) snap.mirror_vp[k] = float(mvp_d[k]);
-                for (int k = 0; k < 3; ++k) snap.mirror_eye[k] = float(meye_d[k]);
-              } else {
-                used_guest_mirror = false;
-              }
+          }
+          if (used_guest_mirror) {
+            double mvp_d[16]{}, meye_d[3]{};
+            float mfov = 0.0f, mzn = 0.2f, mzf = 5000.0f, mp0 = 0.0f, mp1 = 0.0f;
+            if (BuildVulkanVpFromGuestView(mv, mp, neg_z, mvp_d, meye_d, mfov, mzn, mzf, mp0,
+                                           mp1)) {
+              for (int k = 0; k < 16; ++k) snap.mirror_vp[k] = float(mvp_d[k]);
+              for (int k = 0; k < 3; ++k) snap.mirror_eye[k] = float(meye_d[k]);
+            } else {
+              used_guest_mirror = false;
             }
-            if (!used_guest_mirror) {
-              BuildFm4RearviewMirrorVp(rx, ry, rz, ec.state.position, snap.mirror_vp,
-                                       snap.mirror_eye);
-            }
+          }
+          if (!used_guest_mirror) {
+            BuildFm4RearviewMirrorVp(rx, ry, rz, ec.state.position, snap.mirror_vp,
+                                     snap.mirror_eye);
           }
         }
         snap.cars.push_back(ec.state);
+      }
+      if (!snap.is_showroom && snap.valid_3d && !snap.cars.empty()) {
+        const std::string trace_path = REXCVAR_GET(crimson_native_pose_trace_path);
+        if (!trace_path.empty()) {
+          const uint32_t cur_vtbl =
+              cam_valid ? latched_cam_vtbl : g_guest_active_cam_vtbl.load(std::memory_order_relaxed);
+          const uint64_t deact_seq =
+              cam_valid ? latched_cam_deactivate_seq
+                        : g_guest_cam_deactivate_seq.load(std::memory_order_acquire);
+          bool cam_sw = false;
+          if (deact_seq != g_pose_trace.last_seen_deactivate_seq) {
+            g_pose_trace.last_seen_deactivate_seq = deact_seq;
+            cam_sw = true;
+          }
+          if (cur_vtbl != 0u && g_pose_trace.last_cam_vtbl != 0u &&
+              cur_vtbl != g_pose_trace.last_cam_vtbl) {
+            cam_sw = true;
+          }
+          if (cur_vtbl != 0u) g_pose_trace.last_cam_vtbl = cur_vtbl;
+          PoseTraceSample ps{};
+          ps.frame = seq;
+          ps.car = snap.cars[0].media_name[0] ? snap.cars[0].media_name : "unknown";
+          ps.car_pos[0] = snap.cars[0].position[0];
+          ps.car_pos[1] = snap.cars[0].position[1];
+          ps.car_pos[2] = snap.cars[0].position[2];
+          ps.cam_eye[0] = snap.eye_d[0];
+          ps.cam_eye[1] = snap.eye_d[1];
+          ps.cam_eye[2] = snap.eye_d[2];
+          ps.speed_kmh = snap.cars[0].speed_mps * 3.6f;
+          ps.cockpit = snap.cars[0].is_cockpit_view;
+          ps.camera_switch = cam_sw;
+          ps.cam_vtbl = cur_vtbl;
+          g_pose_trace.RecordAndMaybeFlush(ps, trace_path);
+        }
       }
       if (any_gauge) {
         snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_DIGITAL_GAUGES;
@@ -3672,8 +3775,17 @@ extern "C" REX_FUNC(__imp__sub_826E0320);  // CRaceSession::Start/Reset (vtbl 0x
 extern "C" REX_FUNC(__imp__sub_826E3E68);  // CRaceSession::~CRaceSession (vtbl 0x82001F88 slot 0)
 extern "C" REX_FUNC(__imp__sub_82AA9C50);  // CXMemHeapCollection::SetPoolFallback (Step 0)
 extern "C" REX_FUNC(__imp__sub_8238E900);  // CoherentPoseRing::CommitSimStep (360 Hz physics)
+extern "C" REX_FUNC(__imp__sub_8268CF90);  // CCamCockpit/Bumper/Hood/Driver::Update (vtbl slot 3)
+extern "C" REX_FUNC(__imp__sub_823650B8);  // CCamFollow/FollowLow/FollowHigh::Update (vtbl slot 3)
+extern "C" REX_FUNC(__imp__sub_826924E0);  // CCamAnimPlayer::Update (vtbl slot 3)
+extern "C" REX_FUNC(__imp__sub_8268D3C8);  // CCamSide::Update (vtbl slot 3)
+extern "C" REX_FUNC(__imp__sub_8268D220);  // CCamWheel::Update (vtbl slot 3)
+extern "C" REX_FUNC(__imp__sub_8268E280);  // CCamCockpit/Bumper/Hood::Activate (vtbl slot 1)
+extern "C" REX_FUNC(__imp__sub_8268D4D8);  // CCamFollow*::Activate (vtbl slot 1)
+extern "C" REX_FUNC(__imp__sub_82682278);  // ICamera::OnDeactivate (vtbl slot 2)
 extern "C" REX_FUNC(__imp__sub_828463E0);  // CCarLivery::BlitSectionToLivery
 extern "C" REX_FUNC(__imp__sub_82957C00);  // CCarPresentation_Unified::LoadModel (vtbl slot 5)
+extern "C" REX_FUNC(__imp__sub_823779A8);  // CCarPresentation_Unified::SetWorldTransform (vtbl slot 8)
 extern "C" REX_FUNC(__imp__sub_8294EA58);  // CCarPresentation_Unified::SetTransform (vtbl slot 17)
 extern "C" REX_FUNC(__imp__sub_8294EE10);  // CCarPresentation_Unified::SetPartTransform (slot 10)
 extern "C" REX_FUNC(__imp__sub_8295B460);  // CCarPresentation_Unified::~dtor (vtbl slot 0)
@@ -3729,11 +3841,39 @@ void ObserveTrackRenderEntry(uint32_t track_addr, uint32_t view_addr, uint32_t r
   bool have_ref_eye = false;
   if (SafeReadGuestMat4(mem, view_addr + 80u, v_mat) &&
       SafeReadGuestMat4(mem, view_addr + 208u, p_mat)) {
+    // Atomically snapshot render-thread CCarPresentation_Unified::SetWorldTransform
+    // (sub_823779A8) world matrices alongside v_mat/p_mat on the exact same render-thread
+    // tick so cars never lead or drift relative to the driving camera!
+    std::unordered_map<uint32_t, std::array<float, 16>> latched_mats;
+    {
+      std::lock_guard rlk(g_rt_car_mats_mtx);
+      latched_mats = g_rt_car_world_mats;
+    }
+    static std::atomic<uint32_t> s_latch_diag_count{0u};
+    if (!latched_mats.empty() && s_latch_diag_count.fetch_add(1u, std::memory_order_relaxed) < 2u) {
+      const auto& first = *latched_mats.begin();
+      double ppos[3]{};
+      float prx[3]{}, pry[3]{}, prz[3]{};
+      const bool dec_ok = fm4_cars::DecodeCarPresWorldMat(first.second.data(), ppos, prx, pry, prz);
+      REXLOG_INFO(
+          "FM4 atomic camera-car latch (sub_823779A8): cars={} first_pres=0x{:08X} dec_ok={} "
+          "r0=[{:.3f},{:.3f},{:.3f}] t=[{:.3f},{:.3f},{:.3f}]",
+          latched_mats.size(), first.first, dec_ok ? 1 : 0, first.second[0], first.second[1],
+          first.second[2], first.second[12], first.second[13], first.second[14]);
+    }
+    const uint64_t stamp = g_vdswap_seq.load(std::memory_order_acquire);
     {
       std::lock_guard clk(g_obs_cam.mtx);
       std::memcpy(g_obs_cam.view_mat, v_mat, sizeof(v_mat));
       std::memcpy(g_obs_cam.proj_mat, p_mat, sizeof(p_mat));
-      g_obs_cam.frame_stamp = g_vdswap_seq.load(std::memory_order_acquire);
+      g_obs_cam.frame_stamp = stamp;
+      g_obs_cam.latched_car_pres_mats = std::move(latched_mats);
+      g_obs_cam.latched_car_stamp = stamp;
+      g_obs_cam.latched_cockpit_active =
+          g_guest_cockpit_cam_active.load(std::memory_order_acquire);
+      g_obs_cam.latched_cam_vtbl = g_guest_active_cam_vtbl.load(std::memory_order_relaxed);
+      g_obs_cam.latched_cam_deactivate_seq =
+          g_guest_cam_deactivate_seq.load(std::memory_order_acquire);
       const bool first_cam = !g_obs_cam.valid;
       g_obs_cam.valid = true;
       if (first_cam) {
@@ -4023,6 +4163,12 @@ extern "C" REX_FUNC(sub_826E3E68) {
   uint32_t expected = session_addr;
   g_race_session_addr.compare_exchange_strong(expected, 0u, std::memory_order_acq_rel);
   g_pose_ring.Reset();
+  g_guest_cockpit_cam_active.store(false, std::memory_order_release);
+  g_guest_active_cam_vtbl.store(0u, std::memory_order_release);
+  {
+    std::lock_guard rlk(g_rt_car_mats_mtx);
+    g_rt_car_world_mats.clear();
+  }
   {
     std::lock_guard olk(g_obs_mutex);
     g_vfx_registry.ResetForTrackChange(g_observed_track_gen);
@@ -4044,6 +4190,81 @@ extern "C" REX_FUNC(sub_82AA9C50) {
     }
   }
   __imp__sub_82AA9C50(ctx, base);
+}
+
+// Guest-authoritative active driving camera observer via virtual vtable slots
+// (vt[1] Activate, vt[2] OnDeactivate, vt[3] Update — all dispatched via bctrl).
+// Replaces the distance-threshold cockpit heuristic completely.
+namespace crimson::native_renderer::forzatech_bridge {
+namespace {
+void ObserveActiveCameraObject(uint32_t cam_va) {
+  if (auto* ks = rex::system::kernel_state(); ks && ks->memory() && cam_va >= 0x10000u) {
+    uint32_t vtbl = 0u;
+    if (SafeReadGuestU32(ks->memory(), cam_va, vtbl) && vtbl >= 0x82000000u &&
+        vtbl < 0x84000000u) {
+      const bool is_cockpit = fm4_cars::IsFm4CockpitCameraVtable(vtbl);
+      g_guest_cockpit_cam_active.store(is_cockpit, std::memory_order_release);
+      g_guest_cam_update_seq.store(g_vdswap_seq.load(std::memory_order_acquire),
+                                   std::memory_order_release);
+      if (g_guest_active_cam_vtbl.exchange(vtbl, std::memory_order_relaxed) != vtbl) {
+        REXLOG_INFO("FM4 driving camera vtable -> 0x{:08X} (cockpit={})", vtbl,
+                    is_cockpit ? 1 : 0);
+      }
+    }
+  }
+}
+}  // namespace
+}  // namespace crimson::native_renderer::forzatech_bridge
+
+extern "C" REX_FUNC(sub_8268CF90) {  // CCamCockpit/Bumper/Hood/Driver::Update (vt[3])
+  crimson::native_renderer::forzatech_bridge::ObserveActiveCameraObject(ctx.r3.u32);
+  __imp__sub_8268CF90(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_823650B8) {  // CCamFollow/FollowLow/FollowHigh::Update (vt[3])
+  crimson::native_renderer::forzatech_bridge::ObserveActiveCameraObject(ctx.r3.u32);
+  __imp__sub_823650B8(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_826924E0) {  // CCamAnimPlayer::Update (vt[3])
+  crimson::native_renderer::forzatech_bridge::ObserveActiveCameraObject(ctx.r3.u32);
+  __imp__sub_826924E0(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8268D3C8) {  // CCamSide::Update (vt[3])
+  crimson::native_renderer::forzatech_bridge::ObserveActiveCameraObject(ctx.r3.u32);
+  __imp__sub_8268D3C8(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8268D220) {  // CCamWheel::Update (vt[3])
+  crimson::native_renderer::forzatech_bridge::ObserveActiveCameraObject(ctx.r3.u32);
+  __imp__sub_8268D220(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8268E280) {  // CCamCockpit/Bumper/Hood::Activate (vt[1])
+  crimson::native_renderer::forzatech_bridge::ObserveActiveCameraObject(ctx.r3.u32);
+  __imp__sub_8268E280(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8268D4D8) {  // CCamFollow*::Activate (vt[1])
+  crimson::native_renderer::forzatech_bridge::ObserveActiveCameraObject(ctx.r3.u32);
+  __imp__sub_8268D4D8(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_82682278) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t cam_va = ctx.r3.u32;
+  if (auto* ks = rex::system::kernel_state(); ks && ks->memory() && cam_va >= 0x10000u) {
+    uint32_t vtbl = 0u;
+    if (SafeReadGuestU32(ks->memory(), cam_va, vtbl) && vtbl >= 0x82000000u &&
+        vtbl < 0x84000000u) {
+      g_guest_cam_deactivate_seq.fetch_add(1u, std::memory_order_acq_rel);
+      if (fm4_cars::IsFm4CockpitCameraVtable(vtbl)) {
+        g_guest_cockpit_cam_active.store(false, std::memory_order_release);
+      }
+    }
+  }
+  __imp__sub_82682278(ctx, base);
 }
 
 // M4: 360 Hz physics CoherentPoseRing commit observer (sub_8238E900).
@@ -4109,6 +4330,35 @@ extern "C" REX_FUNC(sub_82957C00) {
     REXLOG_INFO("FM4 CCarPresentation::LoadModel observed: pres=0x{:08X} raw='{}' stem='{}' slod={}",
                 pres_addr, raw_path, stem, slod_flag ? 1 : 0);
   }
+}
+
+// M4: CCarPresentation_Unified::SetWorldTransform (vtbl 0x821578BC slot 8, 100% virtual).
+// Verified TU4 ABI (sub_828D5918 -> sub_823779A8):
+//   r3 = CCarPresentation_Unified*, r4..r10 = m[0..13] (hi32=even, lo32=odd),
+//   caller stack r1+88..95 = m[14..15].
+extern "C" REX_FUNC(sub_823779A8) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t pres_addr = ctx.r3.u32;
+  const uint32_t caller_sp = ctx.r1.u32;
+  const uint64_t gprs[7] = {ctx.r4.u64, ctx.r5.u64, ctx.r6.u64, ctx.r7.u64,
+                            ctx.r8.u64, ctx.r9.u64, ctx.r10.u64};
+  auto* ks = rex::system::kernel_state();
+  auto* mem = ks ? ks->memory() : nullptr;
+  if (mem && pres_addr >= 0x10000u) {
+    std::array<float, 16> m{};
+    for (int i = 0; i < 7; ++i) {
+      const uint32_t hi = uint32_t(gprs[i] >> 32u);
+      const uint32_t lo = uint32_t(gprs[i] & 0xFFFFFFFFu);
+      std::memcpy(&m[size_t(i) * 2u + 0u], &hi, sizeof(float));
+      std::memcpy(&m[size_t(i) * 2u + 1u], &lo, sizeof(float));
+    }
+    if (SafeReadGuestF32(mem, caller_sp + 88u, m[14]) &&
+        SafeReadGuestF32(mem, caller_sp + 92u, m[15])) {
+      std::lock_guard rlk(g_rt_car_mats_mtx);
+      g_rt_car_world_mats[pres_addr] = m;
+    }
+  }
+  __imp__sub_823779A8(ctx, base);
 }
 
 // M4: CCarPresentation_Unified::SetTransform (vtbl 0x821578BC slot 17).
