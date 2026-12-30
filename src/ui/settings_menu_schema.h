@@ -63,9 +63,9 @@ inline std::vector<SettingsTabSummary> DescribeSettingsMenuTabs(
   tabs.push_back({"PROFILE", {"GAMERTAG", "LANGUAGE (RESTART)", "SAVE BACKUPS", "SAVE SYNC"}});
 
   tabs.push_back({"GAMEPLAY",
-                  {"SKIP COPYRIGHT SPLASH", "SKIP OPENING FMVS", "SKIP LOADING MIN TIMER",
-                   "AUTO-START CAREER", "HIDE RACE HUD (F10)", "DISABLE WINDOWS ECOQOS",
-                   "FORZA DASH UDP TELEMETRY"}});
+                  {"SKIP COPYRIGHT SPLASH", "SKIP OPENING FMVS", "ALLOW SKIPPING ALL FMVS",
+                   "SKIP LOADING MIN TIMER", "AUTO-START CAREER", "HIDE RACE HUD (F10)",
+                   "DISABLE WINDOWS ECOQOS", "FORZA DASH UDP TELEMETRY"}});
 
   tabs.push_back({"PHOTO EXPORT", {"SAVE CLEAN PHOTO PNG (F8)", "CAPTURE DUAL ORACLE PAIR (F12)"}});
   return tabs;

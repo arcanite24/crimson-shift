@@ -209,8 +209,9 @@ class CrimsonShiftApp : public rex::ReXApp {
     crimson::InstallCrashDump(user_data_root());
     crimson::MountUtilityDrive(runtime(), user_data_root());
     crimson::InstallDisc2Content(runtime(), game_data_root());
-    crimson::InstallPadScript(
-        static_cast<rex::input::InputSystem*>(runtime()->input_system()));
+    auto* input_sys = static_cast<rex::input::InputSystem*>(runtime()->input_system());
+    crimson::InstallPadScript(input_sys);
+    crimson::guest_native::SetBootInputSystem(input_sys);
 
     // Verify TU v4 patch payloads exist beside update_data_root.
     std::error_code ec;

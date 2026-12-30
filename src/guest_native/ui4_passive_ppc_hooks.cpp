@@ -39,6 +39,7 @@
 #include <rex/system/kernel_state.h>
 #include <rex/system/xmemory.h>
 
+#include "diagnostics.h"
 #include "guest_native/loading_screen.h"
 #include "native_renderer/forzatech_bridge/forzatech_bridge.h"
 #include "native_renderer/ui4_bridge/ui4_livery_baker.h"
@@ -532,12 +533,22 @@ REX_FUNC(__imp__sub_82865E28);  // ~dtor
 REX_FUNC(__imp__sub_822DC490);  // CD3D9GraphicsDevice::SetRenderTarget (vt[51])
 
 // CWMVMovie (vt=0x82159DBC) & CUIMovieRenderer (vt=0x820025D8)
-REX_FUNC(__imp__sub_8298F8E8);  // CWMVMovie::Open
-REX_FUNC(__imp__sub_8298FB40);  // CWMVMovie::RenderFrame
+REX_FUNC(__imp__sub_8298F8E8);  // CWMVMovie::Open (vt[1])
+REX_FUNC(__imp__sub_8298A8A0);  // CWMVMovie::Play (vt[2])
+REX_FUNC(__imp__sub_82988B10);  // CWMVMovie::Stop (vt[3])
+REX_FUNC(__imp__sub_823A9740);  // CWMVMovie::IsPlaying (vt[5])
+REX_FUNC(__imp__sub_8298FB40);  // CWMVMovie::RenderFrame (vt[7])
+REX_FUNC(__imp__sub_8298FE60);  // CWMVMovie::Update (vt[9])
 REX_FUNC(__imp__sub_82992048);  // CWMVMovie::RenderToTexture (vt[21])
 REX_FUNC(__imp__sub_8298FFA8);  // CWMVMovie::RenderYuvToD3DTexture
-REX_FUNC(__imp__sub_82988B10);  // CWMVMovie::Stop
 REX_FUNC(__imp__sub_824AE8B0);  // CUIMovieRenderer::Render
+REX_FUNC(__imp__sub_8246E538);  // CWaitMovie::SetState (vt[4])
+REX_FUNC(__imp__sub_82853370);  // Guest operator new
+REX_FUNC(__imp__sub_8298AA58);  // MovieFinishedEvent::ctor
+REX_FUNC(__imp__sub_82339860);  // std::string::assign(dst, src, pos, npos)
+REX_FUNC(__imp__sub_822A4038);  // EventBus::Get
+REX_FUNC(__imp__sub_82947780);  // EventBus::Publish (vt=0x8200227C [4])
+REX_FUNC(__imp__sub_82440430);  // MovieEventHandle::ctor
 
 // Bounded custom renderers & GPU->CPU readback retirement
 REX_FUNC(__imp__sub_8235EC80);  // CUIMinimapRenderer::Render
@@ -1024,13 +1035,149 @@ REX_FUNC(sub_82865E28) {  // CTextureResource::~dtor
   __imp__sub_82865E28(ctx, base);
 }
 
+// Helper: dispatch FM4's exact retail MovieFinishedEvent (event_id=13, state=1) from
+// sub_8298FB40 lines 393..456 so listening UI4 screens (e.g. 1_C_INI_IE_LOADING waiting on
+// ie_welcome_video.wmv) advance immediately when an FMV is skipped or user-canceled.
+static void PostGuestMovieFinishedEvent(uint32_t cwm_va, PPCContext& ctx, uint8_t* base) {
+  if (!cwm_va || !base) return;
+  const uint64_t saved_r1 = ctx.r1.u64;
+  const uint64_t saved_r3 = ctx.r3.u64;
+  const uint64_t saved_r4 = ctx.r4.u64;
+  const uint64_t saved_r5 = ctx.r5.u64;
+  const uint64_t saved_r6 = ctx.r6.u64;
+  const uint64_t saved_r7 = ctx.r7.u64;
+  const uint64_t saved_r8 = ctx.r8.u64;
+  const uint64_t saved_lr = ctx.lr;
+
+  // Reserve a 128B aligned scratch stack frame for MovieEventHandle (r1+88).
+  const uint32_t scratch_sp = static_cast<uint32_t>((saved_r1 - 128u) & ~0xFull);
+  ctx.r1.u64 = scratch_sp;
+
+  ctx.r3.u64 = 40u;
+  __imp__sub_82853370(ctx, base);
+  uint32_t ev_va = ctx.r3.u32;
+  if (ev_va != 0u) {
+    __imp__sub_8298AA58(ctx, base);
+    ev_va = ctx.r3.u32;
+  }
+  if (ev_va != 0u) {
+    ctx.r3.u64 = ev_va + 12u;
+    ctx.r4.u64 = cwm_va + 16u;
+    ctx.r5.u64 = 0u;
+    ctx.r6.u64 = 0xFFFFFFFFu;
+    __imp__sub_82339860(ctx, base);
+
+    __imp__sub_822A4038(ctx, base);
+    const uint32_t bus_va = ctx.r3.u32;
+    if (bus_va != 0u) {
+      ctx.r3.u64 = scratch_sp + 88u;
+      ctx.r4.u64 = ev_va;
+      __imp__sub_82440430(ctx, base);
+      const uint32_t handle_va = ctx.r3.u32;
+
+      ctx.r3.u64 = bus_va;
+      ctx.r4.u64 = 13u;  // MovieEvent
+      ctx.r5.u64 = 1u;   // Finished
+      ctx.r6.u64 = 0u;
+      ctx.r7.u64 = handle_va;
+      ctx.r8.u64 = 0u;
+      __imp__sub_82947780(ctx, base);
+    }
+  }
+
+  ctx.r1.u64 = saved_r1;
+  ctx.r3.u64 = saved_r3;
+  ctx.r4.u64 = saved_r4;
+  ctx.r5.u64 = saved_r5;
+  ctx.r6.u64 = saved_r6;
+  ctx.r7.u64 = saved_r7;
+  ctx.r8.u64 = saved_r8;
+  ctx.lr = saved_lr;
+}
+
+// Helper: stop an active CWMVMovie cleanly when universal FMV button-skip triggers.
+static bool TryUniversalFmvCancel(uint32_t self_va, PPCContext& ctx, uint8_t* base) {
+  if (!self_va || !base) return false;
+  const uint32_t playing_handle = LoadBe32(base, self_va + 4u);
+  if (playing_handle == 0u) return false;
+  if (!crimson::guest_native::PollUniversalFmvSkipEdge(self_va)) return false;
+
+  std::string path;
+  ReadGuestMsvcString(base, self_va + 16u, path, 256u);
+
+  const uint64_t saved_r3 = ctx.r3.u64;
+  const uint64_t saved_r4 = ctx.r4.u64;
+  const uint64_t saved_lr = ctx.lr;
+
+  ctx.r3.u64 = self_va;
+  __imp__sub_82988B10(ctx, base);
+
+  PostGuestMovieFinishedEvent(self_va, ctx, base);
+
+  const uint32_t wait_va = crimson::guest_native::FindActiveWaitMovieForCwm(self_va);
+  if (wait_va != 0u) {
+    ctx.r3.u64 = wait_va;
+    ctx.r4.u64 = 4u;  // DONE
+    __imp__sub_8246E538(ctx, base);
+  }
+
+  ctx.r3.u64 = saved_r3;
+  ctx.r4.u64 = saved_r4;
+  ctx.lr = saved_lr;
+
+  {
+    auto& st = WmvState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    st.cwm_va = 0u;
+    st.active_dst_d3dtex = 0u;
+    st.last_converted_frames = 0u;
+    st.width = 0u;
+    st.height = 0u;
+    st.path.clear();
+    st.rgba.clear();
+    st.uploaded_frame_by_res_key.clear();
+  }
+  ftb::CloseNativeFmv();
+  crimson::guest_native::OnFmvStopped(self_va);
+  crimson::diagnostics::RecordEvent("fmv.stopped", {{"reason", "user_skip"}, {"path", path}});
+  return true;
+}
+
 // CWMVMovie & CUIMovieRenderer (native WMV9 FMV + UI4 texture capture)
-REX_FUNC(sub_8298F8E8) {  // CWMVMovie::Open
+REX_FUNC(sub_8298F8E8) {  // CWMVMovie::Open (vt[1]; r4 = const std::string* path)
   const uint32_t self_va = ctx.r3.u32;
+  const uint32_t arg_path_va = ctx.r4.u32;
   std::string pre_path;
-  if (ctx.r4.u32 != 0u && ReadGuestCString(base, ctx.r4.u32, pre_path, 256u) &&
-      crimson::guest_native::ShouldSkipIntroFmvPath(pre_path.c_str())) {
+  bool got_pre = false;
+  if (arg_path_va != 0u) {
+    got_pre = ReadGuestMsvcString(base, arg_path_va, pre_path, 256u) && !pre_path.empty();
+    if (!got_pre) {
+      got_pre = ReadGuestCString(base, arg_path_va, pre_path, 256u) && !pre_path.empty();
+    }
+  }
+  if (got_pre && crimson::guest_native::ShouldSkipIntroFmvPath(pre_path.c_str())) {
+    // Copy path into self+16 so MovieFinishedEvent carries the exact skipped path.
+    if (self_va != 0u && arg_path_va != 0u) {
+      const uint64_t saved_r3 = ctx.r3.u64;
+      const uint64_t saved_r4 = ctx.r4.u64;
+      const uint64_t saved_r5 = ctx.r5.u64;
+      const uint64_t saved_r6 = ctx.r6.u64;
+      const uint64_t saved_lr = ctx.lr;
+      ctx.r3.u64 = self_va + 16u;
+      ctx.r4.u64 = arg_path_va;
+      ctx.r5.u64 = 0u;
+      ctx.r6.u64 = 0xFFFFFFFFu;
+      __imp__sub_82339860(ctx, base);
+      ctx.r3.u64 = saved_r3;
+      ctx.r4.u64 = saved_r4;
+      ctx.r5.u64 = saved_r5;
+      ctx.r6.u64 = saved_r6;
+      ctx.lr = saved_lr;
+      PostGuestMovieFinishedEvent(self_va, ctx, base);
+    }
     ftb::ObserveMovieOpened(pre_path, true);
+    crimson::diagnostics::RecordEvent("boot.intro_fmv_skipped",
+                                      {{"hook", "sub_8298F8E8"}, {"path", pre_path}});
     ctx.r3.u64 = 0u;
     return;
   }
@@ -1040,13 +1187,54 @@ REX_FUNC(sub_8298F8E8) {  // CWMVMovie::Open
     const bool skip = crimson::guest_native::ShouldSkipIntroFmvPath(path.c_str());
     ftb::ObserveMovieOpened(path, skip);
     if (skip) {
+      PostGuestMovieFinishedEvent(self_va, ctx, base);
+      crimson::diagnostics::RecordEvent("boot.intro_fmv_skipped",
+                                        {{"hook", "sub_8298F8E8"}, {"path", path}});
       ctx.r3.u64 = 0u;
+    } else if (ctx.r3.u32 != 0u) {
+      crimson::guest_native::OnFmvOpened(self_va, path);
     }
   }
 }
 
-REX_FUNC(sub_8298FB40) {  // CWMVMovie::RenderFrame
+REX_FUNC(sub_8298A8A0) {  // CWMVMovie::Play (vt[2])
   const uint32_t self_va = ctx.r3.u32;
+  std::string path;
+  if (self_va != 0u && ReadGuestMsvcString(base, self_va + 16u, path, 256u) &&
+      crimson::guest_native::ShouldSkipIntroFmvPath(path.c_str())) {
+    crimson::diagnostics::RecordEvent("boot.intro_fmv_skipped",
+                                      {{"hook", "sub_8298A8A0"}, {"path", path}});
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__sub_8298A8A0(ctx, base);
+  if (ctx.r3.u32 != 0u && !path.empty()) {
+    crimson::guest_native::OnFmvOpened(self_va, path);
+  }
+}
+
+REX_FUNC(sub_823A9740) {  // CWMVMovie::IsPlaying (vt[5])
+  const uint32_t self_va = ctx.r3.u32;
+  if (TryUniversalFmvCancel(self_va, ctx, base)) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__sub_823A9740(ctx, base);
+}
+
+REX_FUNC(sub_8298FE60) {  // CWMVMovie::Update (vt[9])
+  const uint32_t self_va = ctx.r3.u32;
+  if (TryUniversalFmvCancel(self_va, ctx, base)) {
+    return;
+  }
+  __imp__sub_8298FE60(ctx, base);
+}
+
+REX_FUNC(sub_8298FB40) {  // CWMVMovie::RenderFrame (vt[7])
+  const uint32_t self_va = ctx.r3.u32;
+  if (TryUniversalFmvCancel(self_va, ctx, base)) {
+    return;
+  }
   __imp__sub_8298FB40(ctx, base);
   if (Ui4PassiveBridge::Instance().IsCaptureEnabled()) {
     CaptureGuestWmvFrame(self_va, base);
@@ -1071,10 +1259,15 @@ REX_FUNC(sub_8298FFA8) {  // CWMVMovie::RenderYuvToD3DTexture (r3=CWMVMovie*, r4
   __imp__sub_8298FFA8(ctx, base);
 }
 
-REX_FUNC(sub_82988B10) {  // CWMVMovie::Stop
+REX_FUNC(sub_82988B10) {  // CWMVMovie::Stop (vt[3])
+  const uint32_t self_va = ctx.r3.u32;
+  std::string stopped_path;
+  bool had_active = false;
   {
     auto& st = WmvState();
     std::lock_guard<std::mutex> lock(st.mutex);
+    had_active = (st.cwm_va != 0u) || !st.path.empty();
+    stopped_path = st.path;
     st.cwm_va = 0u;
     st.active_dst_d3dtex = 0u;
     st.last_converted_frames = 0u;
@@ -1084,7 +1277,16 @@ REX_FUNC(sub_82988B10) {  // CWMVMovie::Stop
     st.rgba.clear();
     st.uploaded_frame_by_res_key.clear();
   }
+  if (!had_active && self_va != 0u && LoadBe32(base, self_va + 4u) != 0u) {
+    had_active = true;
+    ReadGuestMsvcString(base, self_va + 16u, stopped_path, 256u);
+  }
   ftb::CloseNativeFmv();
+  crimson::guest_native::OnFmvStopped(self_va);
+  if (had_active) {
+    crimson::diagnostics::RecordEvent("fmv.stopped",
+                                      {{"reason", "guest_stop"}, {"path", stopped_path}});
+  }
   __imp__sub_82988B10(ctx, base);
 }
 

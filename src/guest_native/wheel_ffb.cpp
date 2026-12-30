@@ -110,6 +110,7 @@ uint64_t UploadCount() { return g_upload_count.load(std::memory_order_acquire); 
 }  // namespace crimson::guest_native::wheel_ffb
 
 #if !defined(CRIMSON_HOST_TEST_STANDALONE)
+extern "C" {
 // Verified TU4 hook: UploadForcesToWheel (0x828D39E0) — captures live 360 Hz FFB torque
 // telemetry and scales/inverts for direct-drive wheelbases when enabled.
 REX_FUNC(sub_828D39E0) {
@@ -139,4 +140,5 @@ REX_FUNC(sub_826D0C00) {
   }
   __imp__sub_826D0C00(ctx, base);
 }
+}  // extern "C"
 #endif  // !CRIMSON_HOST_TEST_STANDALONE

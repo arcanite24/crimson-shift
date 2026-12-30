@@ -34,7 +34,7 @@ UI4_SCREEN_RE = re.compile(r"UI4 screen \[frame=\d+\]: top=(?P<top>\S+).*?stack=
 LOAD_TRACK_RE = re.compile(r"CTrackPresentation::LoadTrack observed: track=(?P<track>\S+)")
 LOAD_MODEL_RE = re.compile(r"CCarPresentation::LoadModel observed:.*stem='(?P<stem>[^']+)'")
 
-INTRO_FMV_TOKENS = ("t10_ms_combined", "dolby_corona_intro", "forza_intro", "photosensitive")
+INTRO_FMV_TOKENS = ("t10_ms_combined", "dolby_corona_intro", "forza_intro", "ie_welcome_video", "photosensitive")
 
 DEFAULT_MAX_BOOT_TITLE_S = 8.0
 DEFAULT_MAX_TRACK_LOAD_S = 6.0

@@ -55,6 +55,11 @@ void TestSevenTabsAndAll15Abi30GraphicsRows() {
   for (const char* label : kAbi30Rows) {
     CHECK(HasRow(gfx, label));
   }
+
+  const auto* gameplay = FindTab(tabs, "GAMEPLAY");
+  CHECK(HasRow(gameplay, "SKIP COPYRIGHT SPLASH"));
+  CHECK(HasRow(gameplay, "SKIP OPENING FMVS"));
+  CHECK(HasRow(gameplay, "ALLOW SKIPPING ALL FMVS"));
 }
 
 void TestLsfgGatingPositiveAndNegativeControls() {

@@ -210,18 +210,30 @@ d3d9_set_render_target = { address = "0x822DC490", confidence = "confirmed", sou
 d3d9_set_viewport = { address = "0x82342550", confidence = "confirmed", source = "generated TU4 PPC (CD3D9GraphicsDevice::SetViewport vt[53]; 24B D3DVIEWPORT9 passed by value in r4=(x<<32)|y, r5=(w<<32)|h, r6=(min_z<<32)|max_z)" }
 ff_set_viewport = { address = "0x82877C98", confidence = "confirmed", source = "generated TU4 PPC (CFixedFunctionRendererX360::SetViewport vt[47]; tail-calls dev->vt[53] 0x82342550 with r4/r5/r6 by-value)" }
 csurface_vtbl = { address = "0x82002F44", confidence = "confirmed", source = "default_tu4.bin + sub_82876410 (CSurface; +4 width, +8 height, +12 format, +16 IDirect3DSurface9*)" }
-wmv_movie_vtbl = { address = "0x82159DBC", confidence = "confirmed", source = "default_tu4.bin (CWMVMovie vtable; [1]=0x8298F8E8 Open, [3]=0x82988B10 Stop, [7]=0x8298FB40 RenderFrame, [21]=0x82992048 RenderToTexture; +16 path, +60 frames, +68 YVU planes)" }
+wmv_movie_vtbl = { address = "0x82159DBC", confidence = "confirmed", source = "default_tu4.bin (CWMVMovie vtable; [1]=0x8298F8E8 Open, [2]=0x8298A8A0 Play, [3]=0x82988B10 Stop, [5]=0x823A9740 IsPlaying, [7]=0x8298FB40 RenderFrame, [9]=0x8298FE60 Update, [21]=0x82992048 RenderToTexture; +4 playing_handle, +16 path, +60 frames, +68 YVU planes)" }
+wmv_movie_play = { address = "0x8298A8A0", confidence = "confirmed", source = "generated TU4 PPC (CWMVMovie::Play vt[2]; starts WMV decoder on +4 handle, returns 1 on success / 0 on failure)" }
+wmv_movie_is_playing = { address = "0x823A9740", confidence = "confirmed", source = "generated TU4 PPC (CWMVMovie::IsPlaying vt[5]; returns *(self+4) != 0)" }
+wmv_movie_update = { address = "0x8298FE60", confidence = "confirmed", source = "generated TU4 PPC (CWMVMovie::Update vt[9]; per-frame playback tick & MovieStarted event_id=13 state=0)" }
+event_bus_vtbl = { address = "0x8200227C", confidence = "confirmed", source = "default_tu4.bin + sub_82947650 (EventBus singleton at 0x82E0156C via 0x822A4038; [4]=0x82947780 Publish)" }
+event_bus_publish = { address = "0x82947780", confidence = "confirmed", source = "generated TU4 PPC (EventBus::Publish vt[4]; event_id=13 state=1 dispatches MovieFinishedEvent)" }
 wmv_render_to_texture = { address = "0x82992048", confidence = "confirmed", source = "generated TU4 PPC (CWMVMovie::RenderToTexture vt[21]; r3=CWMVMovie*, r4=dst IDirect3DTexture9*; dispatches 0x8298FFA8 or LockRect clear 0x82876750)" }
 wmv_render_yuv_to_d3dtex = { address = "0x8298FFA8", confidence = "confirmed", source = "generated TU4 PPC (CWMVMovie::RenderYuvToD3DTexture; r3=CWMVMovie*, r4=dst IDirect3DTexture9*)" }
+wait_movie_vtbl = { address = "0x8201A150", confidence = "confirmed", source = "default_tu4.bin (CWaitMovie vtable; [2]=0x8246E3C8 Start, [3]=0x82999FA8 GetState, [4]=0x8246E538 SetState(4=DONE), [7]=0x8246E470 Finish; +4 state, +40 CWMVMovie*, +44 char[260] path, +304/+305 flags)" }
+wait_movie_start = { address = "0x8246E3C8", confidence = "confirmed", source = "generated TU4 PPC (CWaitMovie::Start vt[2]; opens *(self+40) CWMVMovie and sets *(self+4)=2)" }
+wait_movie_set_state = { address = "0x8246E538", confidence = "confirmed", source = "generated TU4 PPC (CWaitMovie::SetState vt[4]; state=4 completes movie wait item)" }
+boot_splash_submit_sequence = { address = "0x8245E3E0", confidence = "confirmed", source = "generated TU4 PPC (Boot splash sequencer SubmitSequence vt[26] +104, called virtually by 0x826D51A0 after 0x823F4588/0x826D29A0 init; r4 = 8x256B SplashItem + be32 count@+2048)" }
+boot_splash_worker = { address = "0x8245BF10", confidence = "confirmed", source = "generated TU4 PPC (Boot splash sequencer worker; loops count items and invokes (*(this+2928))->vt[5] completion callback when count==0)" }
+cstopwatch_elapsed_sec = { address = "0x822D8DF8", confidence = "confirmed", source = "generated TU4 PPC (CStopwatch::GetElapsedSeconds; returns now_sec - *(be_f64*)(this+0))" }
 livery_readback = { address = "0x82843648", confidence = "confirmed", source = "default_tu4.bin (CLiveryRenderManager readback calling LockRect 0x826E4C00)" }
 car_thumbnail_render = { address = "0x823D32C0", confidence = "confirmed", source = "default_tu4.bin (CCarThumbnailManager thumbnail render path)" }
 
 # Wave P5: Boot Intro/Splash/Loading-Min Skip, Cockpit Camera Head-Tracking & 360 Hz Wheel/FFB (verified TU4)
 [symbols.qol_p5]
-intro_fmv_launcher = { address = "0x826D51A0", confidence = "confirmed", source = "generated TU4 PPC (opening FMV sequence T10_MS_Combined.wmv / Dolby_Corona_Intro.wmv)" }
+intro_fmv_launcher = { address = "0x826D51A0", confidence = "confirmed", source = "generated TU4 PPC (builds 3-item boot sequence P_STA_Disclaimer.tga 6s / T10_MS_Combined.wmv 15s / Dolby_Corona_Intro.wmv 9s and submits via vt[26] 0x8245E3E0)" }
 forza_intro_fmv = { address = "0x826D6F58", confidence = "confirmed", source = "generated TU4 PPC (forza_intro.wmv boot launcher)" }
-splash_vtbl = { address = "0x82046AD4", confidence = "confirmed", source = "default_tu4.bin (CSplash vtable; [2]=0x82601050 Update, +560 pre_splash_state, +472 stopwatch)" }
-splash_update = { address = "0x82601050", confidence = "confirmed", source = "generated TU4 PPC (CSplash::Update; 0.5s legal/copyright pre-splash 120_P_PRE_SPLASH timer -> sub_825E62C0 + sub_825F9480)" }
+splash_vtbl = { address = "0x82046AD4", confidence = "confirmed", source = "default_tu4.bin (CSplash vtable; [2]=0x82601050 Update, [9]=0x82617698 Input; +472 CStopwatch, +560 pre_splash_state, +576 legal_hold_flag)" }
+splash_update = { address = "0x82601050", confidence = "confirmed", source = "generated TU4 PPC (CSplash::Update vt[2]; 0.5s pre-splash timer + loc_82601368 5.0s legal hold timer + loc_8260116C 20.0s attract timer)" }
+splash_input = { address = "0x82617698", confidence = "confirmed", source = "generated TU4 PPC (CSplash::Input vt[9]; input handler + sub_822ABE58 min-watch check)" }
 loading_vtbl = { address = "0x820274D4", confidence = "confirmed", source = "default_tu4.bin (CLoading vtable; [2]=0x8258EB10 Update)" }
 loading_dynamic_vtbl = { address = "0x8202E9C4", confidence = "confirmed", source = "default_tu4.bin (CLoadingDynamic vtable; [2]=0x8258EEA0 Update, +404 start_ms, +408 min_duration_ms, +416 active)" }
 loading_dynamic_update = { address = "0x8258EEA0", confidence = "confirmed", source = "generated TU4 PPC (CLoadingDynamic::Update; clears +408 min_duration_ms to skip console minimum wait)" }

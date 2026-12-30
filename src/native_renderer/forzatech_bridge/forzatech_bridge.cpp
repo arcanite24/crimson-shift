@@ -42,6 +42,7 @@
 #include "diagnostics/frame_profiler.h"
 #include "guest_native/guest_native.h"
 #include "guest_native/loading_screen.h"
+#include "fm4_render_test.h"
 #include "head_tracking/head_tracking.h"
 #include "hud_toggle.h"
 #include "native_audio/fm4_audio_policy.h"
@@ -1407,8 +1408,9 @@ class BridgeImpl {
       ain.in_race = (snap.hud.in_race != 0u);
       ain.pre_event = !snap.hud_screen_active && !snap.is_showroom;
       ain.vo_ducking = (crimson::guest_native::GetGuestVoDuckScalar() < 0.92f);
-      ain.world_name = track;
-      ain.ribbon_name = ribbon;
+      const bool audio_world_ready = (track_gen > 1u) || snap.valid_3d;
+      ain.world_name = audio_world_ready ? track : std::string{};
+      ain.ribbon_name = audio_world_ready ? ribbon : std::string{};
       ain.time_of_day_sec = snap.time_of_day_sec;
       ain.dt_sec = 1.0f / 60.0f;
 
@@ -1698,9 +1700,19 @@ class BridgeImpl {
 
   void ObserveMovieOpened(std::string_view guest_path, bool skip_requested) {
     if (skip_requested || guest_path.empty()) return;
+    crimson::fm4_render_test::ObserveMovieOpened(guest_path);
     if (!renderer_ready_.load(std::memory_order_acquire) || !api_.fmv_open_vfs) return;
     if (REXCVAR_GET(crimson_native_renderer_compare) != 0u) return;
+    // Normalize Xbox guest path ("game:\media\...") -> VFS relative path ("media/...").
     std::string vpath(guest_path);
+    for (char& ch : vpath) {
+      if (ch == '\\') ch = '/';
+    }
+    if (vpath.size() >= 6u && (vpath[0] == 'g' || vpath[0] == 'G') &&
+        (vpath[1] == 'a' || vpath[1] == 'A') && (vpath[2] == 'm' || vpath[2] == 'M') &&
+        (vpath[3] == 'e' || vpath[3] == 'E') && vpath[4] == ':' && vpath[5] == '/') {
+      vpath.erase(0u, 6u);
+    }
     std::lock_guard cl(ctx_mutex_);
     if (!ctx_) return;
     char err[256]{};
@@ -1708,6 +1720,8 @@ class BridgeImpl {
       fmv_active_.store(true, std::memory_order_release);
       fmv_finished_.store(false, std::memory_order_release);
       REXLOG_INFO("ForzaTech FM4 native FMV opened: {}", vpath);
+    } else {
+      REXLOG_INFO("ForzaTech FM4 native FMV opened: {} (guest-decoded fallback)", vpath);
     }
   }
 
@@ -2097,7 +2111,12 @@ class BridgeImpl {
         (void)api_.prewarm_ex(created, 1280u, 720u, uint32_t(VK_FORMAT_A2B10G10R10_UNORM_PACK32), 0u,
                               err, sizeof(err));
       }
-      if (api_.prime_spawn && !init_track.empty()) {
+      uint64_t init_track_gen = 1u;
+      {
+        std::lock_guard olk(g_obs_mutex);
+        init_track_gen = g_observed_track_gen;
+      }
+      if (api_.prime_spawn && !init_track.empty() && init_track_gen > 1u) {
         uint8_t spawn_ready = 0u;
         char serr[256]{};
         const uint64_t tp0 = SteadyNowNs();

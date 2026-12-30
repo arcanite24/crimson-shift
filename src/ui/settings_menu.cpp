@@ -534,6 +534,7 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
     std::vector<MenuRow> rows;
     rows.push_back(BoolRow(config_, "SKIP COPYRIGHT SPLASH", "crimson_shift_skip_copyright_screen"));
     rows.push_back(BoolRow(config_, "SKIP OPENING FMVS", "crimson_shift_skip_intro_fmv"));
+    rows.push_back(BoolRow(config_, "ALLOW SKIPPING ALL FMVS", "crimson_shift_allow_fmv_skip"));
     {
       MenuRow row;
       row.label = "SKIP LOADING MIN TIMER";

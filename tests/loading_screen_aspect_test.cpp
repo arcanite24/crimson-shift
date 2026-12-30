@@ -65,11 +65,67 @@ void TestIntroFmvSkipClassifierAndNegativeControl() {
   CHECK(ShouldSkipIntroFmvPath("game:\\media\\videos\\T10_MS_Combined.wmv"));
   CHECK(ShouldSkipIntroFmvPath("game:\\media\\videos\\Dolby_Corona_Intro.wmv"));
   CHECK(ShouldSkipIntroFmvPath("game:\\media\\videos\\forza_intro.wmv"));
-  // Negative controls: career/autovista/attract videos MUST NOT be matched as boot intro skip!
+  CHECK(ShouldSkipIntroFmvPath("game:\\media\\ui\\videos\\ie_welcome_video.wmv"));
+  CHECK(ShouldSkipIntroFmvPath("game:\\media\\videos\\photosensitive_en.wmv"));
+  // Negative controls: career/autovista/attract videos MUST NOT be matched as boot intro skip,
+  // and skip_intro_enabled=false MUST disable matching!
+  CHECK(!ShouldSkipIntroFmvPath("game:\\media\\videos\\T10_MS_Combined.wmv", false));
   CHECK(!ShouldSkipIntroFmvPath("game:\\media\\videos\\FM4_Credits.wmv"));
   CHECK(!ShouldSkipIntroFmvPath("game:\\media\\videos\\autovista_ferrari.wmv"));
   CHECK(!ShouldSkipIntroFmvPath(""));
   CHECK(!ShouldSkipIntroFmvPath(nullptr));
+
+  CHECK(ShouldSkipBootDisclaimerPath(
+      "game:\\media\\UI\\Textures\\P_Map\\P_STA\\EN\\P_STA_Disclaimer.tga", true));
+  CHECK(!ShouldSkipBootDisclaimerPath(
+      "game:\\media\\UI\\Textures\\P_Map\\P_STA\\EN\\P_STA_Disclaimer.tga", false));
+  CHECK(!ShouldSkipBootDisclaimerPath("game:\\media\\UI\\Textures\\title_bg.tga", true));
+}
+
+void TestBootSplashFilterAndUniversalFmvSkipEdge() {
+  using namespace crimson::guest_native;
+  const std::vector<BootSplashItemDesc> retail_seq = {
+      {1u, 0.0, 6.0, 0.0, "game:\\media\\UI\\Textures\\P_Map\\P_STA\\EN\\P_STA_Disclaimer.tga"},
+      {2u, 0.0, 15.0, 12.0, "game:\\media\\UI\\videos\\Splash_Intros\\T10_MS_Combined.wmv"},
+      {2u, 0.0, 9.0, 0.0, "game:\\media\\UI\\videos\\Splash_Intros\\Dolby_Corona_Intro.wmv"},
+  };
+
+  // Default (skip_copyright=true, skip_intro_fmv=true): clears entire boot splash sequence.
+  auto seq_default = retail_seq;
+  const auto res_default = FilterBootSplashItems(seq_default, true, true, true);
+  CHECK(res_default.clear_entire_sequence);
+  CHECK(res_default.kept_count == 0u);
+  CHECK(res_default.skipped_copyright == 1u);
+  CHECK(res_default.skipped_intro_fmv == 2u);
+
+  // Negative control 1 (skip_intro_fmv=false, allow_fmv_skip=true): keeps both intro FMVs,
+  // zeros disclaimer duration, and unlocks 12.0s min_watch on T10_MS_Combined.wmv.
+  auto seq_play_fmv = retail_seq;
+  const auto res_play = FilterBootSplashItems(seq_play_fmv, true, false, true);
+  CHECK(!res_play.clear_entire_sequence);
+  CHECK(res_play.kept_count == 2u);
+  CHECK(seq_play_fmv[0].duration == 0.0);
+  CHECK(seq_play_fmv[1].duration == 15.0 && seq_play_fmv[1].min_watch == 0.0);
+  CHECK(seq_play_fmv[2].duration == 9.0);
+
+  // Negative control 2 (all skip flags false): preserves retail 6s/15s/12s/9s timers untouched.
+  auto seq_retail = retail_seq;
+  const auto res_retail = FilterBootSplashItems(seq_retail, false, false, false);
+  CHECK(!res_retail.clear_entire_sequence && res_retail.kept_count == 3u);
+  CHECK(seq_retail[0].duration == 6.0 && seq_retail[1].min_watch == 12.0);
+
+  // Edge-triggered universal FMV skip button detector (A/B/Start/Esc/Enter/Space).
+  uint16_t prev_pad = 0x1000u;  // A already held when movie opened -> must NOT trigger!
+  bool prev_key = false;
+  CHECK(!DetectFmvSkipButtonEdge(0x1000u, false, prev_pad, prev_key));
+  CHECK(!DetectFmvSkipButtonEdge(0x0000u, false, prev_pad, prev_key));  // released
+  CHECK(DetectFmvSkipButtonEdge(0x1000u, false, prev_pad, prev_key));   // fresh A press -> triggers!
+  CHECK(!DetectFmvSkipButtonEdge(0x1000u, false, prev_pad, prev_key));  // still held -> no re-trigger
+  CHECK(!DetectFmvSkipButtonEdge(0x0000u, false, prev_pad, prev_key));
+  CHECK(DetectFmvSkipButtonEdge(0x0010u, false, prev_pad, prev_key));   // Start -> triggers!
+  CHECK(!DetectFmvSkipButtonEdge(0x0000u, false, prev_pad, prev_key));
+  CHECK(DetectFmvSkipButtonEdge(0x0000u, true, prev_pad, prev_key));    // Esc/Enter/Space -> triggers!
+  CHECK(!DetectFmvSkipButtonEdge(0x0000u, true, prev_pad, prev_key));   // held key -> no re-trigger
 }
 
 }  // namespace
@@ -78,6 +134,7 @@ int main() {
   TestHorPlusFovAndLoadingLock();
   TestLoadingBackdropViewportAndNegativeControls();
   TestIntroFmvSkipClassifierAndNegativeControl();
+  TestBootSplashFilterAndUniversalFmvSkipEdge();
   if (g_failures > 0) {
     std::fprintf(stderr, "loading_screen_aspect_test: %d failure(s)\n", g_failures);
     return 1;
