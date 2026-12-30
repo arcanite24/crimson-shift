@@ -270,11 +270,11 @@ bool ConsumePendingBundleDir(uint64_t seq, std::filesystem::path& out_dir, std::
 
 void ApplyStrictRetailGraphics(ShiftNativeGraphicsDesc& d) {
   d.quality_preset = SHIFT_RENDER_QUALITY_RETAIL;
-  d.apply_overrides = 1u;
-  d.msaa = 4u;
+  d.apply_overrides = 0u;
+  d.msaa = 2u;
   d.shadow_size = 2048u;
   d.shadow_cascades = 3u;
-  d.anisotropy = 16.0f;
+  d.anisotropy = 8.0f;
   d.mip_bias = 0.0f;
   d.texture_cap = 0u;
   d.ssao = 0u;

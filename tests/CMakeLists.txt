@@ -100,6 +100,7 @@ if(CRIMSON_SHIFT_HAS_FORZATECH_RENDER)
 
     add_executable(fm4_zero_xenos_tests
         fm4_zero_xenos_tests.cpp
+        "${CMAKE_SOURCE_DIR}/src/platform/graphics_probe.cpp"
     )
     target_include_directories(fm4_zero_xenos_tests PRIVATE
         "${CMAKE_SOURCE_DIR}/src"

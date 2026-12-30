@@ -127,4 +127,24 @@ inline bool ShouldExportNativeMotionViews(uint32_t compare_mode, bool req_want_m
          depth_w == render_w && depth_h == render_h && depth_view != 0u && motion_view != 0u;
 }
 
+// Pure Stage 5 scene_cull elision policy: permits early-returning verified TU4
+// guest 3D cull/pack/submit passes ONLY when Stage 5 Zero-Xenos is active, the
+// native Vulkan renderer is ready, scene_cull is enabled, and no lockstep
+// compare or F12 dual-capture oracle is active.
+inline bool ShouldElideStage5SceneCull(bool stage5_zero_xenos, bool renderer_ready,
+                                       bool scene_cull_enabled, uint32_t compare_mode,
+                                       bool dual_cap_active) {
+  return stage5_zero_xenos && renderer_ready && scene_cull_enabled && compare_mode == 0u &&
+         !dual_cap_active;
+}
+
+// Pure graphics preset override policy: never force apply_overrides=1 on Retail
+// Pure (preset 4) or standard presets unless the user selected Custom (preset 5)
+// or explicitly enabled a non-default granular NextGen/RT/post-FX override.
+inline bool ShouldApplyGraphicsOverrides(uint8_t quality_preset,
+                                         bool any_granular_override_nonzero) {
+  constexpr uint8_t kQualityCustom = 5u;
+  return (quality_preset == kQualityCustom) || any_granular_override_nonzero;
+}
+
 }  // namespace crimson::native_renderer::forzatech_bridge

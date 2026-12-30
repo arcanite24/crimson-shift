@@ -79,6 +79,7 @@ void FlushAudioDumpWav();
 void SetSessionXenosAudioTapEnabled(bool enabled);
 uint32_t CopyRecentXenosPcm(float* out_interleaved_lr, uint32_t max_frames,
                             uint32_t* out_sample_rate);
+bool IsSceneCullEnabled();
 
 }  // namespace crimson::guest_native
 

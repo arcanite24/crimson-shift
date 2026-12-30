@@ -25,6 +25,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -90,7 +91,7 @@ REXCVAR_DEFINE_STRING(crimson_native_renderer, "native", "Crimson Native Rendere
                       "Active 3D renderer backend: 'native' (promoted Shift Engine ForzaTech "
                       "Vulkan 1.3 default) or 'xenos' (legacy reference)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_UINT32(crimson_native_renderer_bypass_stage, 4, "Crimson Native Renderer",
+REXCVAR_DEFINE_UINT32(crimson_native_renderer_bypass_stage, 5, "Crimson Native Renderer",
                       "Native ForzaTech Xenos bypass stage (0=off, 1..5; 5=zero-Xenos full lifecycle)")
     .range(0u, 5u)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -109,7 +110,7 @@ REXCVAR_DEFINE_DOUBLE(crimson_native_renderer_compare_split, 0.5, "Crimson Nativ
 REXCVAR_DEFINE_STRING(crimson_native_renderer_dll, "", "Crimson Native Renderer",
                       "Override path to shift_forzatech_render shared library")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
-REXCVAR_DEFINE_UINT32(crimson_native_renderer_msaa, 4, "Crimson Native Renderer",
+REXCVAR_DEFINE_UINT32(crimson_native_renderer_msaa, 2, "Crimson Native Renderer",
                       "Native ForzaTech MSAA sample count (1, 2, or 4)")
     .range(1u, 4u)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -120,7 +121,7 @@ REXCVAR_DEFINE_UINT32(crimson_native_renderer_shadow_cascades, 3, "Crimson Nativ
                       "Native ForzaTech shadow cascade count (2 or 3)")
     .range(2u, 3u)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_DOUBLE(crimson_native_anisotropy, 16.0, "Crimson Native Renderer",
+REXCVAR_DEFINE_DOUBLE(crimson_native_anisotropy, 8.0, "Crimson Native Renderer",
                       "Native ForzaTech texture anisotropy (1..16)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_UINT32(crimson_native_target_width, 0, "Crimson Native Renderer",
@@ -831,6 +832,10 @@ struct PoseTraceRecorder {
   std::vector<PoseTraceSample> samples;
   uint64_t last_seen_deactivate_seq = 0u;
   uint32_t last_cam_vtbl = 0u;
+  uint64_t last_cam_stamp = 0u;
+  uint32_t cam_switch_grace_stamps = 0u;
+  double last_rel_pos[3]{};
+  bool has_last_rel_pos = false;
 
   void RecordAndMaybeFlush(const PoseTraceSample& s, const std::string& path_str) {
     if (path_str.empty()) return;
@@ -838,7 +843,7 @@ struct PoseTraceRecorder {
     if (samples.size() < 4096u) {
       samples.push_back(s);
     }
-    if ((samples.size() % 30u) == 0u) {
+    if ((samples.size() % 300u) == 0u) {
       FlushLocked(path_str);
     }
   }
@@ -950,18 +955,20 @@ class BridgeImpl {
       rex::cvar::SetFlagByName("fh1_readback_enclosing_sizes", "");
       SetBypassState(true, true);
     }
+    const bool scene_cull = crimson::guest_native::IsSceneCullEnabled();
     REXLOG_INFO(
         "ForzaTech FM4 render bridge installed (ABI v{}, title=SHIFT_TITLE_FM4, mode={}, "
-        "stage={}, game_root={}, tu={}, disc2={})",
+        "stage={}, scene_cull={}, game_root={}, tu={}, disc2={})",
         SHIFT_FORZATECH_RENDER_ABI_VERSION, mode, REXCVAR_GET(crimson_native_renderer_bypass_stage),
-        mount.game_root.string(), ResolveFm4TuPath(mount.tu_path).string(),
-        ResolveFm4Disc2Path(mount.disc2_path).string());
+        scene_cull ? "true" : "false", mount.game_root.string(),
+        ResolveFm4TuPath(mount.tu_path).string(), ResolveFm4Disc2Path(mount.disc2_path).string());
     diagnostics::RecordEvent(
         "forzatech_bridge.installed",
         {{"abi_version", std::to_string(SHIFT_FORZATECH_RENDER_ABI_VERSION)},
          {"title_id", "SHIFT_TITLE_FM4"},
          {"mode", mode},
          {"bypass_stage", std::to_string(REXCVAR_GET(crimson_native_renderer_bypass_stage))},
+         {"scene_cull", scene_cull ? "true" : "false"},
          {"game_root", mount.game_root.string()}});
   }
 
@@ -987,6 +994,7 @@ class BridgeImpl {
 
     float v_guest[16]{}, p_guest[16]{};
     bool cam_valid = false;
+    uint64_t cam_frame_stamp = 0u;
     bool latched_cockpit_active = false;
     uint32_t latched_cam_vtbl = 0u;
     uint64_t latched_cam_deactivate_seq = 0u;
@@ -997,6 +1005,7 @@ class BridgeImpl {
         std::memcpy(v_guest, g_obs_cam.view_mat, sizeof(v_guest));
         std::memcpy(p_guest, g_obs_cam.proj_mat, sizeof(p_guest));
         cam_valid = true;
+        cam_frame_stamp = g_obs_cam.frame_stamp;
         latched_cockpit_active = g_obs_cam.latched_cockpit_active;
         latched_cam_vtbl = g_obs_cam.latched_cam_vtbl;
         latched_cam_deactivate_seq = g_obs_cam.latched_cam_deactivate_seq;
@@ -1161,6 +1170,12 @@ class BridgeImpl {
         }
         snap.cars.push_back(ec.state);
       }
+      if (!snap.cars.empty() && snap.cars[0].media_name[0] != '\0') {
+        std::lock_guard plk(player_car_mutex_);
+        last_player_car_id_ = snap.cars[0].car_id;
+        last_player_car_sid_ = snap.cars[0].stable_id;
+        last_player_car_media_ = snap.cars[0].media_name;
+      }
       if (!snap.is_showroom && snap.valid_3d && !snap.cars.empty()) {
         const std::string trace_path = REXCVAR_GET(crimson_native_pose_trace_path);
         if (!trace_path.empty()) {
@@ -1172,13 +1187,38 @@ class BridgeImpl {
           bool cam_sw = false;
           if (deact_seq != g_pose_trace.last_seen_deactivate_seq) {
             g_pose_trace.last_seen_deactivate_seq = deact_seq;
+            g_pose_trace.cam_switch_grace_stamps = 2u;
             cam_sw = true;
           }
           if (cur_vtbl != 0u && g_pose_trace.last_cam_vtbl != 0u &&
               cur_vtbl != g_pose_trace.last_cam_vtbl) {
+            g_pose_trace.cam_switch_grace_stamps = 2u;
             cam_sw = true;
           }
           if (cur_vtbl != 0u) g_pose_trace.last_cam_vtbl = cur_vtbl;
+          const double rel_now[3] = {
+              snap.cars[0].position[0] - snap.eye_d[0],
+              snap.cars[0].position[1] - snap.eye_d[1],
+              snap.cars[0].position[2] - snap.eye_d[2],
+          };
+          if (g_pose_trace.cam_switch_grace_stamps > 0u) {
+            if (g_pose_trace.has_last_rel_pos) {
+              const double dx = rel_now[0] - g_pose_trace.last_rel_pos[0];
+              const double dy = rel_now[1] - g_pose_trace.last_rel_pos[1];
+              const double dz = rel_now[2] - g_pose_trace.last_rel_pos[2];
+              if (std::sqrt(dx * dx + dy * dy + dz * dz) > 0.25) {
+                cam_sw = true;
+                g_pose_trace.cam_switch_grace_stamps = 0u;
+              }
+            }
+            if (cam_frame_stamp != g_pose_trace.last_cam_stamp &&
+                g_pose_trace.cam_switch_grace_stamps > 0u) {
+              --g_pose_trace.cam_switch_grace_stamps;
+            }
+          }
+          g_pose_trace.last_cam_stamp = cam_frame_stamp;
+          std::memcpy(g_pose_trace.last_rel_pos, rel_now, sizeof(rel_now));
+          g_pose_trace.has_last_rel_pos = true;
           PoseTraceSample ps{};
           ps.frame = seq;
           ps.car = snap.cars[0].media_name[0] ? snap.cars[0].media_name : "unknown";
@@ -1204,11 +1244,157 @@ class BridgeImpl {
       if (snap.is_showroom) {
         snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_SKIDMARKS | SHIFT_FRAME_FLAG_AUTH_PARTICLES |
                             SHIFT_FRAME_FLAG_AUTH_CROWDS | SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO;
-      } else {
+      } else if (snap.valid_3d) {
         auto rd_u16 = [mem](uint32_t a, uint16_t& v) { return SafeReadGuestU16(mem, a, v); };
-        if (fm4_vfx::ExtractFm4Skidmarks(fm4_vfx::kSkidMarksSingletonAddr, rd_u32, rd_u16, rd_f32,
-                                         neg_z, snap.skid_quads, snap.skid_layout_hash)) {
-          snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_SKIDMARKS;
+        // Cached + direct-mapped fast path for CSkidMarks (avoids 112k SafeReadGuest calls/frame
+        // = 25-38 ms/frame stall on the GPU submission worker when 4,000 skid quads are active!).
+        {
+          uint32_t svtbl = 0u, svb = 0u, sib = 0u, sused = 0u, sr = 0u, sw = 0u;
+          if (SafeReadGuestU32(mem, fm4_vfx::kSkidMarksSingletonAddr, svtbl) &&
+              svtbl == fm4_vfx::kSkidMarksVtable &&
+              SafeReadGuestU32(mem, fm4_vfx::kSkidMarksSingletonAddr + fm4_vfx::kSkidVbPtrOfs, svb) &&
+              SafeReadGuestU32(mem, fm4_vfx::kSkidMarksSingletonAddr + fm4_vfx::kSkidIbPtrOfs, sib) &&
+              SafeReadGuestU32(mem, fm4_vfx::kSkidMarksSingletonAddr + fm4_vfx::kSkidUsedQuadsOfs, sused) &&
+              SafeReadGuestU32(mem, fm4_vfx::kSkidMarksSingletonAddr + fm4_vfx::kSkidIbReadOfs, sr) &&
+              SafeReadGuestU32(mem, fm4_vfx::kSkidMarksSingletonAddr + fm4_vfx::kSkidIbWriteOfs, sw) &&
+              svb && sib) {
+            const uint64_t skid_now_ns = SteadyNowNs();
+            const bool gen_changed = !skid_cache_valid_ || skid_cache_gen_ != track_gen ||
+                                     skid_cache_neg_z_ != neg_z;
+            const bool header_same =
+                !gen_changed && skid_cache_vb_ == svb && skid_cache_ib_ == sib &&
+                skid_cache_used_ == sused && skid_cache_read_ == sr && skid_cache_write_ == sw;
+            // Throttle active tire-spin ring updates to ~20 Hz (50 ms) so shift-engine does not
+            // rebuild 24,000 skid vertices at 180 Hz; always refresh immediately on track change
+            // or clear (sused == 0). Also guard against sr == sw wraparound tear when sused > 0.
+            const bool throttled = !gen_changed && sused > 0u && !skid_cache_quads_.empty() &&
+                                   (skid_now_ns - skid_cache_last_ns_) < 50'000'000ull;
+            if (!header_same && !throttled) {
+              std::vector<ShiftSkidQuadState> new_quads;
+              new_quads.reserve(std::min<size_t>(sused, fm4_vfx::kSkidMaxOutputQuads));
+              uint64_t new_hash = 0u;
+              const uint32_t vb_page0 = svb >> 12;
+              const uint32_t vb_page_end = (svb + fm4_vfx::kSkidMaxVbVerts * fm4_vfx::kSkidVbStride - 1u) >> 12;
+              const uint32_t ib_page0 = sib >> 12;
+              const uint32_t ib_page_end = (sib + fm4_vfx::kSkidMaxIbIndices * 2u - 1u) >> 12;
+              const uint32_t vb_npages = (vb_page_end >= vb_page0) ? (vb_page_end - vb_page0 + 1u) : 0u;
+              const uint32_t ib_npages = (ib_page_end >= ib_page0) ? (ib_page_end - ib_page0 + 1u) : 0u;
+              if (sused > 0u && sr <= fm4_vfx::kSkidMaxIbIndices &&
+                  sw <= fm4_vfx::kSkidMaxIbIndices && (sr & 3u) == 0u && (sw & 3u) == 0u &&
+                  vb_npages > 0u && vb_npages <= 96u && ib_npages > 0u && ib_npages <= 16u) {
+                bool vb_pg[96]{};
+                bool ib_pg[16]{};
+                for (uint32_t pi = 0u; pi < vb_npages; ++pi) {
+                  vb_pg[pi] = GuestPageReadableCached(mem, vb_page0 + pi);
+                }
+                for (uint32_t pi = 0u; pi < ib_npages; ++pi) {
+                  ib_pg[pi] = GuestPageReadableCached(mem, ib_page0 + pi);
+                }
+                auto ib_ok = [&](uint32_t byte_ofs) -> bool {
+                  const uint32_t a0 = sib + byte_ofs;
+                  const uint32_t a1 = a0 + 1u;
+                  return ib_pg[(a0 >> 12) - ib_page0] && ib_pg[(a1 >> 12) - ib_page0];
+                };
+                auto vb_ok = [&](uint32_t byte_ofs) -> bool {
+                  const uint32_t a0 = svb + byte_ofs;
+                  const uint32_t a1 = a0 + fm4_vfx::kSkidVbStride - 1u;
+                  return vb_pg[(a0 >> 12) - vb_page0] && vb_pg[(a1 >> 12) - vb_page0];
+                };
+                const auto* vb_raw = mem->TranslateVirtual<const uint8_t*>(svb);
+                const auto* ib_raw = mem->TranslateVirtual<const uint8_t*>(sib);
+                auto fast_u16 = [ib_raw](uint32_t byte_ofs) -> uint16_t {
+                  return uint16_t((uint16_t(ib_raw[byte_ofs]) << 8u) | ib_raw[byte_ofs + 1u]);
+                };
+                auto fast_u32 = [vb_raw](uint32_t byte_ofs) -> uint32_t {
+                  return (uint32_t(vb_raw[byte_ofs]) << 24u) |
+                         (uint32_t(vb_raw[byte_ofs + 1u]) << 16u) |
+                         (uint32_t(vb_raw[byte_ofs + 2u]) << 8u) | uint32_t(vb_raw[byte_ofs + 3u]);
+                };
+                auto fast_f32 = [&](uint32_t byte_ofs) -> float {
+                  const uint32_t bits = fast_u32(byte_ofs);
+                  float f = 0.0f;
+                  std::memcpy(&f, &bits, sizeof(f));
+                  return f;
+                };
+                const float z_sign = neg_z ? -1.0f : 1.0f;
+                uint64_t h = 14695981039346656037ull;
+                auto emit_fast = [&](uint32_t start_idx, uint32_t end_idx) {
+                  for (uint32_t idx = start_idx;
+                       idx + 4u <= end_idx && new_quads.size() < fm4_vfx::kSkidMaxOutputQuads;
+                       idx += 4u) {
+                    if (!ib_ok(idx * 2u + 0u) || !ib_ok(idx * 2u + 2u) ||
+                        !ib_ok(idx * 2u + 4u) || !ib_ok(idx * 2u + 6u)) {
+                      continue;
+                    }
+                    const uint16_t v0 = fast_u16(idx * 2u + 0u);
+                    const uint16_t v1 = fast_u16(idx * 2u + 2u);
+                    const uint16_t v2 = fast_u16(idx * 2u + 4u);
+                    const uint16_t v3 = fast_u16(idx * 2u + 6u);
+                    if (v0 >= fm4_vfx::kSkidMaxVbVerts || v1 >= fm4_vfx::kSkidMaxVbVerts ||
+                        v2 >= fm4_vfx::kSkidMaxVbVerts || v3 >= fm4_vfx::kSkidMaxVbVerts) {
+                      continue;
+                    }
+                    const uint16_t vi[4] = {v0, v1, v2, v3};
+                    ShiftSkidQuadState q{};
+                    bool ok = true;
+                    for (int k = 0; k < 4; ++k) {
+                      const uint32_t vo = uint32_t(vi[k]) * fm4_vfx::kSkidVbStride;
+                      if (!vb_ok(vo)) {
+                        ok = false;
+                        break;
+                      }
+                      q.v[k].pos[0] = fast_f32(vo + 0u);
+                      q.v[k].pos[1] = fast_f32(vo + 4u);
+                      q.v[k].pos[2] = fast_f32(vo + 8u) * z_sign;
+                      q.v[k].u = fast_f32(vo + 12u);
+                      q.v[k].v = fast_f32(vo + 16u);
+                      q.v[k].argb = fast_u32(vo + 24u);
+                      if (!std::isfinite(q.v[k].pos[0]) || !std::isfinite(q.v[k].pos[1]) ||
+                          !std::isfinite(q.v[k].pos[2]) || !std::isfinite(q.v[k].u) ||
+                          !std::isfinite(q.v[k].v)) {
+                        ok = false;
+                        break;
+                      }
+                    }
+                    if (!ok) continue;
+                    h = fm4_vfx::MixFnv64(h, uint64_t(v0) | (uint64_t(v2) << 16u));
+                    h = fm4_vfx::MixFnv64(h, uint64_t(q.v[0].argb ^ q.v[2].argb));
+                    h = fm4_vfx::MixFnv64(
+                        h, uint64_t(std::llround(double(q.v[0].pos[0]) * 100.0)) ^
+                               (uint64_t(std::llround(double(q.v[0].pos[2]) * 100.0)) << 24u));
+                    new_quads.push_back(q);
+                  }
+                };
+                if (sr < sw) {
+                  emit_fast(sr, sw);
+                } else {
+                  emit_fast(sr, fm4_vfx::kSkidMaxIbIndices);
+                  if (sw > 0u) emit_fast(0u, sw);
+                }
+                new_hash = new_quads.empty() ? 0u : h;
+              } else if (sused > 0u) {
+                (void)fm4_vfx::ExtractFm4Skidmarks(fm4_vfx::kSkidMarksSingletonAddr, rd_u32, rd_u16,
+                                                   rd_f32, neg_z, new_quads, new_hash);
+              }
+              // Only commit if we didn't hit a transient sr==sw wrap tear with sused > 0.
+              if (gen_changed || sused == 0u || !new_quads.empty()) {
+                skid_cache_quads_ = std::move(new_quads);
+                skid_cache_hash_ = new_hash;
+              }
+              skid_cache_valid_ = true;
+              skid_cache_gen_ = track_gen;
+              skid_cache_vb_ = svb;
+              skid_cache_ib_ = sib;
+              skid_cache_used_ = sused;
+              skid_cache_read_ = sr;
+              skid_cache_write_ = sw;
+              skid_cache_neg_z_ = neg_z;
+              skid_cache_last_ns_ = skid_now_ns;
+            }
+            snap.skid_quads = skid_cache_quads_;
+            snap.skid_layout_hash = skid_cache_hash_;
+            snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_SKIDMARKS;
+          }
         }
         if (const uint32_t p_pres = g_vfx_registry.ActiveParticlePres(track_gen); p_pres != 0u) {
           if (fm4_vfx::ExtractFm4Particles(p_pres, rd_u32, rd_u16, rd_u8, rd_f32, neg_z,
@@ -1235,14 +1421,18 @@ class BridgeImpl {
           snap.frame_flags |= SHIFT_FRAME_FLAG_AUTH_ANIM_PGEO;
         }
 
-        static std::atomic<uint64_t> last_vfx_log_sig{0u};
-        const uint64_t vsig = (track_gen << 32) ^ (uint64_t(snap.crowd_spectators.size() > 0u) << 3) ^
-                              (uint64_t(snap.skid_quads.size() > 0u) << 2) ^
-                              (uint64_t(snap.particles.size() > 0u) << 1) ^
-                              uint64_t(snap.animated_objects.size() > 0u);
-        if ((snap.crowd_spectators.size() + snap.skid_quads.size() + snap.particles.size() +
-             snap.animated_objects.size()) > 0u &&
-            last_vfx_log_sig.exchange(vsig, std::memory_order_relaxed) != vsig) {
+        static std::atomic<uint64_t> last_vfx_log_gen{0u};
+        static std::atomic<uint32_t> last_vfx_log_mask{0u};
+        const uint32_t vmask = (snap.crowd_spectators.size() > 0u ? 8u : 0u) |
+                               (snap.skid_quads.size() > 0u ? 4u : 0u) |
+                               (snap.particles.size() > 0u ? 2u : 0u) |
+                               (snap.animated_objects.size() > 0u ? 1u : 0u);
+        if (last_vfx_log_gen.load(std::memory_order_relaxed) != track_gen) {
+          last_vfx_log_gen.store(track_gen, std::memory_order_relaxed);
+          last_vfx_log_mask.store(0u, std::memory_order_relaxed);
+        }
+        const uint32_t prev_mask = last_vfx_log_mask.fetch_or(vmask, std::memory_order_relaxed);
+        if (vmask != 0u && (prev_mask | vmask) != prev_mask) {
           REXLOG_INFO(
               "FM4 M5 VFX active (gen={}, crowds={}, skids={}, particles={} ({} emitters), "
               "anim_models={})",
@@ -1594,31 +1784,68 @@ class BridgeImpl {
     if (target_spec.empty() || !renderer_ready_.load(std::memory_order_acquire) || !api_.set_world) {
       return;
     }
+    if (world_switch_in_flight_.load(std::memory_order_acquire)) return;
     {
       std::lock_guard cl(ctx_mutex_);
       if (target_spec == loaded_world_spec_) return;
     }
     if (world_switch_in_flight_.exchange(true, std::memory_order_acq_rel)) return;
     if (world_switch_thread_.joinable()) world_switch_thread_.join();
-    world_switch_thread_ = std::thread([this, target_spec, fx, fz, tod]() {
-      std::lock_guard cl(ctx_mutex_);
-      if (ctx_ && api_.set_world && !shutting_down_.load(std::memory_order_acquire)) {
-        char werr[256]{};
-        if (api_.set_world(ctx_, target_spec.c_str(), fx, fz, werr, sizeof(werr)) == 0) {
-          loaded_world_spec_ = target_spec;
-          livery_cache_.clear();
-          damage_cache_.clear();
-          gauge_frame_counter_ = 0u;
-          if (api_.reset_auto_exposure) api_.reset_auto_exposure(ctx_);
-          REXLOG_INFO("ForzaTech FM4 switched world to {} (tod_index={})", loaded_world_spec_,
-                      tod);
-        } else {
-          REXLOG_WARN("ForzaTech FM4 set_world({}) failed: {}", target_spec, werr);
-          loaded_world_spec_ = target_spec;
-        }
-      }
-      world_switch_in_flight_.store(false, std::memory_order_release);
-    });
+    int32_t p_car_id = 0;
+    uint64_t p_car_sid = 0u;
+    std::string p_car_media;
+    {
+      std::lock_guard plk(player_car_mutex_);
+      p_car_id = last_player_car_id_;
+      p_car_sid = last_player_car_sid_;
+      p_car_media = last_player_car_media_;
+    }
+    world_switch_thread_ =
+        std::thread([this, target_spec, fx, fz, tod, p_car_id, p_car_sid, p_car_media]() {
+          std::lock_guard cl(ctx_mutex_);
+          if (ctx_ && api_.set_world && !shutting_down_.load(std::memory_order_acquire)) {
+            if (api_.prewarm_car && p_car_sid != 0u && !p_car_media.empty()) {
+              (void)api_.prewarm_car(ctx_, p_car_id, p_car_media.c_str(), p_car_sid);
+            }
+            char werr[256]{};
+            if (api_.set_world(ctx_, target_spec.c_str(), fx, fz, werr, sizeof(werr)) == 0) {
+              loaded_world_spec_ = target_spec;
+              livery_cache_.clear();
+              damage_cache_.clear();
+              prewarmed_cars_.clear();
+              gauge_frame_counter_ = 0u;
+              if (api_.reset_auto_exposure) api_.reset_auto_exposure(ctx_);
+              REXLOG_INFO("ForzaTech FM4 switched world to {} (tod_index={})", loaded_world_spec_,
+                          tod);
+              // Drain & upload the player car during the loading screen so the first gameplay
+              // frame never takes a >100 ms native_car_upload hitch!
+              if (api_.prime_spawn && p_car_sid != 0u && !p_car_media.empty()) {
+                uint8_t ready = 0u;
+                char serr[256]{};
+                const uint64_t tp0 = SteadyNowNs();
+                for (int attempt = 0;
+                     attempt < 150 && !shutting_down_.load(std::memory_order_acquire); ++attempt) {
+                  if (api_.prime_spawn(ctx_, loaded_world_spec_.c_str(), fx, fz, p_car_id,
+                                       p_car_media.c_str(), p_car_sid, &ready, serr,
+                                       sizeof(serr)) != 0 ||
+                      ready != 0u) {
+                    break;
+                  }
+                  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                if (ready != 0u) {
+                  prewarmed_cars_.insert(p_car_sid);
+                  REXLOG_INFO("ForzaTech FM4 primed player car '{}' during world switch in {:.1f} ms",
+                              p_car_media, double(SteadyNowNs() - tp0) * 1e-6);
+                }
+              }
+            } else {
+              REXLOG_WARN("ForzaTech FM4 set_world({}) failed: {}", target_spec, werr);
+              loaded_world_spec_ = target_spec;
+            }
+          }
+          world_switch_in_flight_.store(false, std::memory_order_release);
+        });
   }
 
   bool IsDllLoaded() const { return dll_loaded_.load(std::memory_order_acquire); }
@@ -1929,14 +2156,10 @@ class BridgeImpl {
     ShiftNativeGraphicsDesc d{};
     d.struct_size = sizeof(ShiftNativeGraphicsDesc);
     d.quality_preset = uint8_t(REXCVAR_GET(crimson_native_renderer_quality));
-    d.apply_overrides = 1u;
     d.msaa = uint8_t(REXCVAR_GET(crimson_native_renderer_msaa));
     d.shadow_size = REXCVAR_GET(crimson_native_renderer_shadow_size);
     d.shadow_cascades = uint8_t(REXCVAR_GET(crimson_native_renderer_shadow_cascades));
     d.anisotropy = float(REXCVAR_GET(crimson_native_anisotropy));
-    d.model_lod = 3u;
-    d.draw_distance = 3u;
-    d.car_detail = 1u;
     d.vrs = uint8_t(REXCVAR_GET(crimson_native_vrs));
     d.hdr_aa_mode = uint8_t(REXCVAR_GET(crimson_native_hdr_aa));
     d.rt_mode = uint8_t(REXCVAR_GET(crimson_native_rt_mode));
@@ -1956,6 +2179,23 @@ class BridgeImpl {
     d.bloom_grading_mode = uint8_t(REXCVAR_GET(crimson_native_bloom_grading));
     d.headlight_shadows = uint8_t(REXCVAR_GET(crimson_native_headlight_shadows));
     d.water_quality = uint8_t(REXCVAR_GET(crimson_native_water_quality));
+    const bool any_granular_override =
+        (d.vrs != 0u) || (d.hdr_aa_mode != 0u) || (d.rt_mode != 0u) || (d.ssao != 0u) ||
+        (d.ssr != 0u) || (d.volumetric_fog != 0u) || (d.tonemapper != 0u) ||
+        (d.weather_quality != 0u) || (d.weather_preset != 0u) || (d.atmosphere_quality != 0u) ||
+        (d.cloud_shadows != 0u) || (d.pbr_ibl_quality != 0u) || (d.foliage_quality != 0u) ||
+        (d.bloom_grading_mode != 0u) || (d.headlight_shadows != 0u) || (d.water_quality != 0u);
+    d.apply_overrides =
+        ShouldApplyGraphicsOverrides(d.quality_preset, any_granular_override) ? 1u : 0u;
+    if (d.quality_preset == SHIFT_RENDER_QUALITY_RETAIL && d.apply_overrides == 0u) {
+      d.model_lod = 2u;
+      d.draw_distance = 2u;
+      d.car_detail = 0u;
+    } else {
+      d.model_lod = 3u;
+      d.draw_distance = 3u;
+      d.car_detail = 1u;
+    }
     d.wetness_override = -1.0f;
     if (IsParityStrictRetailEnabled()) {
       ApplyStrictRetailGraphics(d);
@@ -2094,7 +2334,13 @@ class BridgeImpl {
       if (api_.set_graphics) {
         const ShiftNativeGraphicsDesc gfx = BuildGraphicsDesc();
         char gerr[256]{};
-        if (api_.set_graphics(created, &gfx, gerr, sizeof(gerr)) != 0) {
+        if (api_.set_graphics(created, &gfx, gerr, sizeof(gerr)) == 0) {
+          REXLOG_INFO(
+              "FM4 init set_graphics applied (preset={}, msaa={}x, shadow={}, aniso={:.0f}, "
+              "apply_overrides={})",
+              unsigned(gfx.quality_preset), unsigned(gfx.msaa), gfx.shadow_size, gfx.anisotropy,
+              unsigned(gfx.apply_overrides));
+        } else {
           REXLOG_WARN("ForzaTech FM4 init set_graphics warning: {}", gerr);
         }
         fm4_promotion::GraphicsPresetKey init_key{};
@@ -2365,6 +2611,9 @@ class BridgeImpl {
       } else if (!snap.world_spec.empty() && api_.set_world) {
         std::string cur_loaded;
         {
+          // Sync with ExecuteRecord on the submission worker so at most 1 native frame is
+          // in flight across the 3-slot guest output mailbox (avoids mailbox exhaustion and
+          // overlapping GPU queue bubbles at 4K).
           std::lock_guard cl(ctx_mutex_);
           cur_loaded = loaded_world_spec_;
         }
@@ -2388,6 +2637,9 @@ class BridgeImpl {
       if (cw >= 320u && ch >= 180u) {
         display_w = cw;
         display_h = ch;
+      } else if (req.display_surface_width >= 640u && req.display_surface_height >= 360u) {
+        display_w = req.display_surface_width;
+        display_h = req.display_surface_height;
       }
       const uint32_t pct = std::clamp(REXCVAR_GET(crimson_native_render_scale_pct), 50u, 200u);
       render_w = std::max(320u, ((display_w * pct) / 100u) & ~1u);
@@ -2516,8 +2768,14 @@ class BridgeImpl {
   }
 
   void ExecuteRecord(void* vk_cmd, const RecordPayload& p) {
+    if (world_switch_in_flight_.load(std::memory_order_acquire) && !p.allow_2d_ui4_only) return;
     const uint64_t t_mtx0 = SteadyNowNs();
-    std::lock_guard cl(ctx_mutex_);
+    std::unique_lock<std::mutex> cl(ctx_mutex_, std::defer_lock);
+    if (world_switch_in_flight_.load(std::memory_order_acquire)) {
+      if (!cl.try_lock()) return;
+    } else {
+      cl.lock();
+    }
     const float mutex_wait_ms = float(double(SteadyNowNs() - t_mtx0) * 1e-6);
     if (!ctx_ || !api_.record_frame) return;
 
@@ -2575,19 +2833,30 @@ class BridgeImpl {
       }
     }
 
-    // M4: Sync live guest vinyl liveries, per-car digital gauges, and damage_ex once car assets
-    // finish streaming (shift_render_has_car_asset == 1). Zero silent fallbacks.
+    // M4: Prewarm ONLY the player car during loading (shift_render_prewarm_car uses
+    // for_player=true LOD0!), and budget vinyl livery sync to 1 car/frame.
     const uint64_t t_liv0 = SteadyNowNs();
     auto* ks = rex::system::kernel_state();
     auto* mem = ks ? ks->memory() : nullptr;
     if (mem && !p.snap.extracted_cars.empty()) {
+      if (api_.prewarm_car) {
+        for (const auto& ec : p.snap.extracted_cars) {
+          const uint64_t sid = ec.state.stable_id;
+          if (ec.state.is_player != 0u && sid != 0u && ec.state.media_name[0] != '\0' &&
+              prewarmed_cars_.insert(sid).second) {
+            (void)api_.prewarm_car(ctx_, ec.state.car_id, ec.state.media_name, sid);
+          }
+        }
+      }
       const uint64_t bake_gen = g_livery_bake_gen.load(std::memory_order_acquire);
       const uint32_t gframe = ++gauge_frame_counter_;
+      uint32_t liveries_uploaded_this_frame = 0u;
       for (const auto& ec : p.snap.extracted_cars) {
         const uint64_t sid = ec.state.stable_id;
         if (api_.has_car_asset && api_.has_car_asset(ctx_, sid) != 1) continue;
 
-        if (ec.livery_tex.valid && api_.set_car_livery_blocks) {
+        if (ec.livery_tex.valid && api_.set_car_livery_blocks &&
+            liveries_uploaded_this_frame < 1u) {
           const LiveryCacheKey key{ec.livery_tex.phys_addr, ec.livery_tex.width,
                                    ec.livery_tex.height, ec.livery_tex.data_format, bake_gen};
           auto it = livery_cache_.find(sid);
@@ -2604,13 +2873,19 @@ class BridgeImpl {
                                                ec.livery_tex.width, ec.livery_tex.height, vk_fmt,
                                                lerr, sizeof(lerr)) == 0) {
                   livery_cache_[sid] = key;
+                  ++liveries_uploaded_this_frame;
                 }
               }
             }
           }
         }
 
-        const bool want_gauge = ec.gauge_tex.valid && api_.set_car_digital_gauge_blocks &&
+        // In Stage 5 Zero-Xenos, Xenos performs 0 draws/resolves and native UI4 renders
+        // the digital gauge RTT directly on Vulkan — skip dead Xenos gauge texture untile
+        // & synchronous Vulkan upload (saves ~6 ms/frame in cockpit!).
+        const bool stage5_native_gauge = IsStage5ZeroXenosActive();
+        const bool want_gauge = !stage5_native_gauge && ec.gauge_tex.valid &&
+                                api_.set_car_digital_gauge_blocks &&
                                 (ec.state.is_cockpit_view != 0u || ec.state.prefer_slod != 0u ||
                                  (ec.state.is_player != 0u && (gframe % 4u) == 0u));
         if (want_gauge) {
@@ -2694,9 +2969,30 @@ class BridgeImpl {
       fd.driving_line_vertex_count = static_cast<uint32_t>(p.snap.driving_line_vertices.size());
       fd.driving_line_vertices = p.snap.driving_line_vertices.data();
     }
+    std::vector<ShiftCarState> paced_cars;
     if (!p.snap.cars.empty()) {
-      fd.car_count = static_cast<uint32_t>(p.snap.cars.size());
-      fd.cars = p.snap.cars.data();
+      if (api_.has_car_asset && p.snap.cars.size() > 1u && !p.snap.is_showroom) {
+        // Pace un-resident car uploads to at most 1 new car in-flight at a time so
+        // shift-engine's drain_one_baked_car() (max_drain=4) never stacks 4 car GPU
+        // uploads into a single >100 ms hitch on race start.
+        paced_cars.reserve(p.snap.cars.size());
+        uint32_t pending_unloaded = 0u;
+        for (const auto& cs : p.snap.cars) {
+          const bool resident = (api_.has_car_asset(ctx_, cs.stable_id) == 1);
+          if (resident || cs.is_player != 0u) {
+            paced_cars.push_back(cs);
+            if (!resident) ++pending_unloaded;
+          } else if (pending_unloaded < 1u) {
+            paced_cars.push_back(cs);
+            ++pending_unloaded;
+          }
+        }
+        fd.car_count = static_cast<uint32_t>(paced_cars.size());
+        fd.cars = paced_cars.data();
+      } else {
+        fd.car_count = static_cast<uint32_t>(p.snap.cars.size());
+        fd.cars = p.snap.cars.data();
+      }
     }
     if (!p.snap.anim_bones.empty()) {
       fd.anim_bone_count = static_cast<uint32_t>(p.snap.anim_bones.size());
@@ -2775,6 +3071,11 @@ class BridgeImpl {
     if (api_.record_frame(ctx_, &fd, &td, &info, err, sizeof(err)) != 0) {
       REXLOG_WARN("ForzaTech FM4 record_frame failed: {}", err);
     } else {
+      if (err[0] != '\0') {
+        REXLOG_WARN("ForzaTech FM4 slow record_frame (frame={}): {} (tot={:.2f} vk={:.2f} wl={:.2f} tod={:.2f} car={:.2f})",
+                    p.snap.seq, err, info.cpu_ms.total_ms, info.cpu_ms.vk_record_ms,
+                    info.cpu_ms.world_life_ms, info.cpu_ms.tod_lut_ms, info.cpu_ms.car_drain_ms);
+      }
       if (info.depth_view != 0u && info.motion_view != 0u) {
         last_depth_w_.store(info.depth_width ? info.depth_width : p.target.width,
                             std::memory_order_release);
@@ -3087,6 +3388,22 @@ class BridgeImpl {
   };
   std::unordered_map<uint64_t, LiveryCacheKey> livery_cache_;
   std::unordered_map<uint64_t, ShiftCarDamageDesc> damage_cache_;
+  std::unordered_set<uint64_t> prewarmed_cars_;
+  std::mutex player_car_mutex_;
+  int32_t last_player_car_id_ = 0;
+  uint64_t last_player_car_sid_ = 0u;
+  std::string last_player_car_media_;
+  bool skid_cache_valid_ = false;
+  uint64_t skid_cache_gen_ = 0u;
+  uint32_t skid_cache_vb_ = 0u;
+  uint32_t skid_cache_ib_ = 0u;
+  uint32_t skid_cache_used_ = 0u;
+  uint32_t skid_cache_read_ = 0u;
+  uint32_t skid_cache_write_ = 0u;
+  bool skid_cache_neg_z_ = false;
+  uint64_t skid_cache_last_ns_ = 0u;
+  std::vector<ShiftSkidQuadState> skid_cache_quads_;
+  uint64_t skid_cache_hash_ = 0u;
   std::vector<uint8_t> tex_scratch_;
   uint32_t gauge_frame_counter_ = 0u;
   Ui4StreamLatchRing<ShiftUi4FixedFuncCommandStream> ui4_stream_latch_{};
@@ -3786,7 +4103,20 @@ bool DumpNativeFrameManifest(const std::filesystem::path& target_dir, bool deep)
 #if defined(CRIMSON_SHIFT_HAS_FORZATECH_RENDER) && CRIMSON_SHIFT_HAS_FORZATECH_RENDER
 
 extern "C" REX_FUNC(__imp__sub_8295E448);  // CTrackPresentation::Render (alt/vtable 0x822804C0)
+extern "C" REX_FUNC(__imp__sub_8295F0A8);  // CTrackPresentation::Render (alt virtual wrapper -> 8295E448)
 extern "C" REX_FUNC(__imp__sub_823147E8);  // CTrackPresentation::Render (primary main-view)
+extern "C" REX_FUNC(__imp__sub_82340F78);  // CCarPresentation_Unified::Render (virtual -> 82334DB0 -> 828FF098 -> 828EED98)
+extern "C" REX_FUNC(__imp__sub_828FF098);  // CCarPresentation 3D submit wrapper (-> 828EED98)
+extern "C" REX_FUNC(__imp__sub_828EED98);  // Car 3D mesh/const submit (-> 828EE7F0)
+extern "C" REX_FUNC(__imp__sub_828EE7F0);  // Car 3D submesh submit
+extern "C" REX_FUNC(__imp__sub_828DE588);  // Mirror + Windshield pass dispatcher (-> 828DC0D0, 828DBFE8, 828D99F0, 828D9D10)
+extern "C" REX_FUNC(__imp__sub_828DC0D0);  // Mirror/windshield RT slot reset
+extern "C" REX_FUNC(__imp__sub_828DBFE8);  // Mirror/windshield COM ref release
+extern "C" REX_FUNC(__imp__sub_828D99F0);  // Rearview mirror 384x128 pass (1,046 draws)
+extern "C" REX_FUNC(__imp__sub_828D9D10);  // Windshield 640x360 reflection pass
+extern "C" REX_FUNC(__imp__sub_8236A7B0);  // CParticlePresentation_Unified::Render (virtual, 4,136 lines)
+extern "C" REX_FUNC(__imp__sub_822B71E0);  // CRaceLineRenderData::Render virtual wrapper (-> 822F19A0)
+extern "C" REX_FUNC(__imp__sub_822F19A0);  // CRaceLineRenderData::Render ribbon submit (2,429 lines)
 extern "C" REX_FUNC(__imp__sub_823339F0);  // lighting.main_const_uploader
 extern "C" REX_FUNC(__imp__sub_82931408);  // CTrackPresentation::LoadTrack
 extern "C" REX_FUNC(__imp__sub_826E0E78);  // CRaceSession::LoadCollObjs
@@ -3989,6 +4319,13 @@ void CaptureM2AuthLightingAfterRender(uint32_t track_addr, uint32_t render_ctx_o
   }
 }
 
+bool ShouldElideStage5SceneCullNow() {
+  return ShouldElideStage5SceneCull(g_bridge.IsStage5ZeroXenosActive(), g_bridge.IsRendererReady(),
+                                    crimson::guest_native::IsSceneCullEnabled(),
+                                    REXCVAR_GET(crimson_native_renderer_compare),
+                                    g_bridge.IsDualCaptureActive());
+}
+
 }  // namespace
 }  // namespace crimson::native_renderer::forzatech_bridge
 
@@ -3998,6 +4335,18 @@ extern "C" REX_FUNC(sub_8295E448) {
   bool is_main_lighting = false;
   uint32_t tod_idx = 0u;
   ObserveTrackRenderEntry(track_addr, ctx.r8.u32, 0x33u, false, is_main_lighting, tod_idx);
+
+  if (ShouldElideStage5SceneCullNow()) {
+    uint64_t tgen = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      tgen = g_observed_track_gen;
+    }
+    const uint64_t seq = g_vdswap_seq.load(std::memory_order_acquire);
+    if (g_auth_lighting_store.RefreshIfSameGenAndTod(tgen, tod_idx, seq)) {
+      return;
+    }
+  }
 
   const uint32_t prev_track = g_tl_main_track_addr;
   const uint32_t prev_tod = g_tl_main_tod_index;
@@ -4017,12 +4366,61 @@ extern "C" REX_FUNC(sub_8295E448) {
   g_tl_main_camera_pass = prev_main;
 }
 
+extern "C" REX_FUNC(sub_8295F0A8) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  const uint32_t track_addr = ctx.r3.u32;
+  bool is_main_lighting = false;
+  uint32_t tod_idx = 0u;
+  ObserveTrackRenderEntry(track_addr, ctx.r9.u32, 0x33u, false, is_main_lighting, tod_idx);
+
+  if (ShouldElideStage5SceneCullNow()) {
+    uint64_t tgen = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      tgen = g_observed_track_gen;
+    }
+    const uint64_t seq = g_vdswap_seq.load(std::memory_order_acquire);
+    if (g_auth_lighting_store.RefreshIfSameGenAndTod(tgen, tod_idx, seq)) {
+      return;
+    }
+  }
+
+  const uint32_t prev_track = g_tl_main_track_addr;
+  const uint32_t prev_tod = g_tl_main_tod_index;
+  const bool prev_main = g_tl_main_camera_pass;
+  if (is_main_lighting) {
+    g_tl_main_track_addr = track_addr;
+    g_tl_main_tod_index = tod_idx;
+    g_tl_main_camera_pass = true;
+  }
+  __imp__sub_8295F0A8(ctx, base);
+  if (is_main_lighting) {
+    CaptureM2AuthLightingAfterRender(track_addr, Fm4LightingLayout::kTrackAltRenderCtxOfs,
+                                     tod_idx);
+  }
+  g_tl_main_track_addr = prev_track;
+  g_tl_main_tod_index = prev_tod;
+  g_tl_main_camera_pass = prev_main;
+}
+
 extern "C" REX_FUNC(sub_823147E8) {
   using namespace crimson::native_renderer::forzatech_bridge;
   const uint32_t track_addr = ctx.r3.u32;
   bool is_main_lighting = false;
   uint32_t tod_idx = 0u;
   ObserveTrackRenderEntry(track_addr, ctx.r9.u32, ctx.r7.u32, true, is_main_lighting, tod_idx);
+
+  if (ShouldElideStage5SceneCullNow()) {
+    uint64_t tgen = 0u;
+    {
+      std::lock_guard olk(g_obs_mutex);
+      tgen = g_observed_track_gen;
+    }
+    const uint64_t seq = g_vdswap_seq.load(std::memory_order_acquire);
+    if (g_auth_lighting_store.RefreshIfSameGenAndTod(tgen, tod_idx, seq)) {
+      return;
+    }
+  }
 
   const uint32_t prev_track = g_tl_main_track_addr;
   const uint32_t prev_tod = g_tl_main_tod_index;
@@ -4040,6 +4438,88 @@ extern "C" REX_FUNC(sub_823147E8) {
   g_tl_main_track_addr = prev_track;
   g_tl_main_tod_index = prev_tod;
   g_tl_main_camera_pass = prev_main;
+}
+
+// Stage 5 scene_cull: Car 3D mesh/const submit elision (leaves sub_823779A8 pose,
+// sub_8294EE10 wheel/part bones, sub_828463E0 vinyl liveries, and CDigitalGauge intact).
+extern "C" REX_FUNC(sub_82340F78) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  __imp__sub_82340F78(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_828FF098) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) return;
+  __imp__sub_828FF098(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_828EED98) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) return;
+  __imp__sub_828EED98(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_828EE7F0) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) return;
+  __imp__sub_828EE7F0(ctx, base);
+}
+
+// Stage 5 scene_cull: Rearview mirror (384x128, 1,046 draws) + Windshield (640x360)
+// elision while preserving *(self+7656)=r4, RT reset (sub_828DC0D0), and COM release (sub_828DBFE8).
+extern "C" REX_FUNC(sub_828DE588) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) {
+    const uint32_t self = ctx.r3.u32;
+    if (self && base) {
+      base[self + 7656u] = ctx.r4.u8;
+      ctx.r3.u64 = self;
+      __imp__sub_828DC0D0(ctx, base);
+      ctx.r3.u64 = self;
+      __imp__sub_828DBFE8(ctx, base);
+    }
+    return;
+  }
+  __imp__sub_828DE588(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_828D99F0) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) return;
+  __imp__sub_828D99F0(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_828D9D10) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) return;
+  __imp__sub_828D9D10(ctx, base);
+}
+
+// Stage 5 scene_cull: Particle 3D render submit (4,136 lines, 100% virtual).
+extern "C" REX_FUNC(sub_8236A7B0) {
+  using namespace crimson::native_renderer::forzatech_bridge;
+  if (ShouldElideStage5SceneCullNow()) {
+    const uint32_t pres_addr = ctx.r3.u32;
+    if (pres_addr) {
+      uint64_t tgen = 0u;
+      {
+        std::lock_guard olk(g_obs_mutex);
+        tgen = g_observed_track_gen;
+      }
+      g_vfx_registry.OnParticlePresActive(pres_addr, tgen,
+                                          g_vdswap_seq.load(std::memory_order_acquire));
+    }
+    return;
+  }
+  __imp__sub_8236A7B0(ctx, base);
+}
+
+// Stage 5 scene_cull: Driving line / ribbon 3D render submit (2,429 lines).
+extern "C" REX_FUNC(sub_822B71E0) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) return;
+  __imp__sub_822B71E0(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_822F19A0) {
+  if (crimson::native_renderer::forzatech_bridge::ShouldElideStage5SceneCullNow()) return;
+  __imp__sub_822F19A0(ctx, base);
 }
 
 extern "C" REX_FUNC(sub_823339F0) {
@@ -4286,38 +4766,14 @@ extern "C" REX_FUNC(sub_82682278) {
   __imp__sub_82682278(ctx, base);
 }
 
-// M4: 360 Hz physics CoherentPoseRing commit observer (sub_8238E900).
+// M4: 360 Hz physics step counter (sub_8238E900).
+// Note: PublishCurrentSceneSnapshot reads guest-authoritative car transforms directly from
+// sub_823779A8 (latched_car_mats) + CCarPresentation; avoid redundant 360 Hz 8-car extraction
+// on the physics thread.
 extern "C" REX_FUNC(sub_8238E900) {
   using namespace crimson::native_renderer::forzatech_bridge;
   __imp__sub_8238E900(ctx, base);
-
-  auto* ks = rex::system::kernel_state();
-  auto* mem = ks ? ks->memory() : nullptr;
-  if (!mem) return;
-  auto rd_u32 = [mem](uint32_t a, uint32_t& v) { return SafeReadGuestU32(mem, a, v); };
-  auto rd_u8 = [mem](uint32_t a, uint8_t& v) { return SafeReadGuestU8(mem, a, v); };
-  auto rd_f32 = [mem](uint32_t a, float& v) { return SafeReadGuestF32(mem, a, v); };
-  uint32_t race_sess = fm4_cars::ResolveFm4RaceSession(rd_u32);
-  if (!race_sess) race_sess = g_race_session_addr.load(std::memory_order_acquire);
-  if (!race_sess) return;
-
-  uint64_t tgen = 0u;
-  {
-    std::lock_guard olk(g_obs_mutex);
-    tgen = g_observed_track_gen;
-  }
-  CoherentSimPoseSnapshot pose_snap{};
-  std::vector<fm4_cars::Fm4ExtractedCar> tmp_cars;
-  if (fm4_cars::ExtractFm4RaceCars(race_sess, rd_u32, rd_u8, rd_f32,
-                                   REXCVAR_GET(crimson_native_negate_world_z), tmp_cars,
-                                   &pose_snap) &&
-      pose_snap.valid != 0u) {
-    pose_snap.sim_step_seq = g_sim_step_seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
-    pose_snap.steady_ns = SteadyNowNs();
-    pose_snap.world_addr = race_sess;
-    pose_snap.track_id = uint32_t(tgen);
-    g_pose_ring.Publish(pose_snap);
-  }
+  (void)g_sim_step_seq.fetch_add(1u, std::memory_order_relaxed);
 }
 
 // M4: Vinyl livery bake observer (CCarLivery::BlitSectionToLivery, sub_828463E0).

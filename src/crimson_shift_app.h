@@ -306,9 +306,15 @@ class CrimsonShiftApp : public rex::ReXApp {
 #if defined(__ANDROID__)
     const auto hw_info = crimson::platform::ProbeActiveGpu(true);
 #else
-    const auto hw_info = crimson::platform::ProbeActiveGpu(false);
+    const auto probed_gpu = crimson::platform::QueryPrimaryGpuInfo();
+    const auto hw_info =
+        crimson::platform::ProbeActiveGpu(false, probed_gpu.name, probed_gpu.vram_bytes);
 #endif
     const auto hw_preset = crimson::platform::RecommendHardwarePreset(hw_info);
+    REXLOG_INFO("HardwareProfile: probed GPU '{}' ({:.1f} GB VRAM, discrete={}) -> tier '{}'",
+                hw_info.device_name.empty() ? "<unknown>" : hw_info.device_name,
+                static_cast<double>(hw_info.vram_bytes) / double(1ull << 30),
+                hw_info.is_discrete ? "true" : "false", hw_preset.tier_id);
     if (host_config_) {
       host_config_->Load();
       crimson::platform::ApplyRecommendedDefaultsIfUnset(hw_preset, *host_config_, false);

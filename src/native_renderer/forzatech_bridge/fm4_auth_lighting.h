@@ -438,6 +438,22 @@ class Fm4AuthLightingStore {
     return true;
   }
 
+  // Stage 5 scene_cull support: once valid M2 lighting has been published for
+  // (expected_track_gen, expected_tod_index), refreshing its vdswap_seq allows
+  // subsequent track render passes to elide the full PPC cull/submit body while
+  // keeping QueryFresh() valid and automatically re-capturing on any track or
+  // discrete Multi-TOD change.
+  bool RefreshIfSameGenAndTod(uint64_t expected_track_gen, uint32_t expected_tod_index,
+                              uint64_t cur_vdswap_seq) {
+    std::lock_guard lock(mtx_);
+    if (!has_latest_) return false;
+    if (latest_.track_gen != expected_track_gen) return false;
+    if (latest_.tod_index != expected_tod_index) return false;
+    if (!IsValidFm4AuthLightingState(latest_.state)) return false;
+    latest_.vdswap_seq = cur_vdswap_seq;
+    return true;
+  }
+
  private:
   mutable std::mutex mtx_;
   Fm4ObservedAuthLighting latest_{};

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -166,10 +167,27 @@ struct AudioBridgeState {
   AudioApi api{};
   ShiftAudioContext* ctx = nullptr;
   std::thread init_thread;
+  std::thread bank_thread;
+  std::mutex bank_mutex;
+  std::condition_variable bank_cv;
+  bool bank_stop = false;
+  bool has_pending_world = false;
+  std::string pending_world;
+  std::string pending_ribbon;
+  float pending_pos[3]{};
+  bool has_pending_car = false;
+  std::string pending_car;
+  double pending_idle_rpm = 850.0;
+  double pending_redline_rpm = 7500.0;
+  uint8_t pending_has_turbo = 0u;
+  uint8_t pending_has_sc = 0u;
 
   std::string current_world;
   std::string current_ribbon;
   std::string current_car;
+  std::string requested_world;
+  std::string requested_ribbon;
+  std::string requested_car;
   uint32_t last_snapshot_mode = 99u;
   int32_t last_homespace_mode = -1;
   uint8_t last_rewinding = 2u;
@@ -345,6 +363,8 @@ void MountAudioWorker(MountConfig mount) {
     g_audio.ctx = ctx;
     g_audio.current_world = "Alps";
     g_audio.current_car = "FOR_Ka_11";
+    g_audio.requested_world = "Alps";
+    g_audio.requested_car = "FOR_Ka_11";
     if (g_audio.api.set_session_recording) {
       // Enable rolling 10 s PCM ring + missing-event capture immediately so F12 always has audio.
       g_audio.api.set_session_recording(ctx, 1u);
@@ -354,6 +374,66 @@ void MountAudioWorker(MountConfig mount) {
   guest_native::SetNativeAudioEngineSource(&PullNativeStereo, nullptr);
   REXLOG_INFO("FM4 M7 native audio ready (ABI v{}, SHIFT_TITLE_FM4, dll='{}', tu='{}', disc2='{}')",
               SHIFT_FORZATECH_AUDIO_ABI_VERSION, dll_path.string(), tu_s, disc2_s);
+}
+
+void AudioBankWorker() {
+  for (;;) {
+    bool do_world = false;
+    std::string world, ribbon;
+    float pos[3]{};
+    bool do_car = false;
+    std::string car;
+    double idle = 850.0, red = 7500.0;
+    uint8_t turbo = 0u, sc = 0u;
+    {
+      std::unique_lock lk(g_audio.bank_mutex);
+      g_audio.bank_cv.wait(lk, [] {
+        return g_audio.bank_stop || g_audio.has_pending_world || g_audio.has_pending_car;
+      });
+      if (g_audio.bank_stop) break;
+      if (g_audio.has_pending_world) {
+        do_world = true;
+        world = g_audio.pending_world;
+        ribbon = g_audio.pending_ribbon;
+        std::memcpy(pos, g_audio.pending_pos, sizeof(pos));
+        g_audio.has_pending_world = false;
+      } else if (g_audio.has_pending_car) {
+        do_car = true;
+        car = g_audio.pending_car;
+        idle = g_audio.pending_idle_rpm;
+        red = g_audio.pending_redline_rpm;
+        turbo = g_audio.pending_has_turbo;
+        sc = g_audio.pending_has_sc;
+        g_audio.has_pending_car = false;
+      }
+    }
+    if (g_audio.shutting_down.load(std::memory_order_acquire)) break;
+    if (do_world && g_audio.api.set_world) {
+      std::lock_guard lk(g_audio.mutex);
+      if (g_audio.ctx && !g_audio.shutting_down.load(std::memory_order_acquire)) {
+        g_audio.api.set_world(g_audio.ctx, world.c_str(),
+                              ribbon.empty() ? nullptr : ribbon.c_str(), pos);
+        g_audio.current_world = world;
+        g_audio.current_ribbon = ribbon;
+        REXLOG_INFO("FM4 M7 audio world switched -> {}/{}", g_audio.current_world,
+                    g_audio.current_ribbon);
+      }
+    } else if (do_car && g_audio.api.swap_car) {
+      std::lock_guard lk(g_audio.mutex);
+      if (g_audio.ctx && !g_audio.shutting_down.load(std::memory_order_acquire)) {
+        char err[256]{};
+        if (g_audio.api.swap_car(g_audio.ctx, car.c_str(), idle, red, turbo, sc, err,
+                                 sizeof(err)) == 0) {
+          g_audio.current_car = car;
+          REXLOG_INFO("FM4 M7 audio car bank swapped -> '{}' (idle={:.0f}, redline={:.0f})",
+                      g_audio.current_car, idle, red);
+        } else {
+          REXLOG_WARN("FM4 M7 shift_audio_swap_car('{}') failed: {}", car, err);
+          g_audio.current_car = car;
+        }
+      }
+    }
+  }
 }
 
 #else
@@ -391,6 +471,15 @@ void Install(const MountConfig& mount) {
   if (enabled) {
     g_audio.shutting_down.store(false, std::memory_order_release);
     if (g_audio.init_thread.joinable()) g_audio.init_thread.join();
+    {
+      std::lock_guard blk(g_audio.bank_mutex);
+      g_audio.bank_stop = false;
+      g_audio.has_pending_world = false;
+      g_audio.has_pending_car = false;
+    }
+    if (!g_audio.bank_thread.joinable()) {
+      g_audio.bank_thread = std::thread(AudioBankWorker);
+    }
     g_audio.init_thread = std::thread(MountAudioWorker, mount);
   }
 #endif
@@ -405,6 +494,12 @@ void Uninstall() {
   g_audio.ready.store(false, std::memory_order_release);
   g_audio.driving_active.store(false, std::memory_order_release);
   if (g_audio.init_thread.joinable()) g_audio.init_thread.join();
+  {
+    std::lock_guard blk(g_audio.bank_mutex);
+    g_audio.bank_stop = true;
+  }
+  g_audio.bank_cv.notify_all();
+  if (g_audio.bank_thread.joinable()) g_audio.bank_thread.join();
   ShiftAudioContext* ctx = nullptr;
   {
     std::lock_guard lock(g_audio.mutex);
@@ -435,9 +530,9 @@ void UpdateFromGuestScene(const DrivingAudioInput& input) {
     guest_native::SetNativeDrivingAudioActive(false);
     return;
   }
-  std::lock_guard lock(g_audio.mutex);
-  if (!g_audio.ctx) {
-    guest_native::SetNativeDrivingAudioActive(false);
+  std::unique_lock lock(g_audio.mutex, std::try_to_lock);
+  if (!lock.owns_lock() || !g_audio.ctx) {
+    if (!g_audio.ctx) guest_native::SetNativeDrivingAudioActive(false);
     return;
   }
 
@@ -445,17 +540,21 @@ void UpdateFromGuestScene(const DrivingAudioInput& input) {
   g_audio.driving_active.store(drive_now, std::memory_order_release);
   guest_native::SetNativeDrivingAudioActive(drive_now);
 
-  // Sync world (strictly rejecting UI thumbnail studios so thumbnail renders never kill audio!).
+  // Sync world asynchronously so disk/FMOD bank loads NEVER stall the GPU submission worker!
   if (!input.world_name.empty() && fm4_audio::ShouldAllowAudioWorldSwitch(input.world_name) &&
-      (input.world_name != g_audio.current_world || input.ribbon_name != g_audio.current_ribbon)) {
+      (input.world_name != g_audio.requested_world ||
+       input.ribbon_name != g_audio.requested_ribbon)) {
     if (g_audio.api.set_world) {
-      g_audio.api.set_world(g_audio.ctx, input.world_name.c_str(),
-                            input.ribbon_name.empty() ? nullptr : input.ribbon_name.c_str(),
-                            input.position);
-      g_audio.current_world = input.world_name;
-      g_audio.current_ribbon = input.ribbon_name;
-      REXLOG_INFO("FM4 M7 audio world switched -> {}/{}", g_audio.current_world,
-                  g_audio.current_ribbon);
+      g_audio.requested_world = input.world_name;
+      g_audio.requested_ribbon = input.ribbon_name;
+      {
+        std::lock_guard blk(g_audio.bank_mutex);
+        g_audio.pending_world = input.world_name;
+        g_audio.pending_ribbon = input.ribbon_name;
+        std::memcpy(g_audio.pending_pos, input.position, sizeof(g_audio.pending_pos));
+        g_audio.has_pending_world = true;
+      }
+      g_audio.bank_cv.notify_one();
     }
   }
 
@@ -501,21 +600,21 @@ void UpdateFromGuestScene(const DrivingAudioInput& input) {
 
   if (!drive_now) return;
 
-  // Swap player car bank when player car changes.
-  if (input.car_media != g_audio.current_car && g_audio.api.swap_car) {
-    char err[256]{};
+  // Swap player car bank asynchronously so FMOD bank loads NEVER hitch gameplay!
+  if (input.car_media != g_audio.requested_car && g_audio.api.swap_car) {
+    g_audio.requested_car = input.car_media;
     const double idle = (input.idle_rpm > 300.0) ? input.idle_rpm : 850.0;
     const double red = (input.redline_rpm > 2000.0) ? input.redline_rpm : 7500.0;
-    if (g_audio.api.swap_car(g_audio.ctx, input.car_media.c_str(), idle, red,
-                             input.has_turbo ? 1u : 0u, input.has_supercharger ? 1u : 0u, err,
-                             sizeof(err)) == 0) {
-      g_audio.current_car = input.car_media;
-      REXLOG_INFO("FM4 M7 audio car bank swapped -> '{}' (idle={:.0f}, redline={:.0f})",
-                  g_audio.current_car, idle, red);
-    } else {
-      REXLOG_WARN("FM4 M7 shift_audio_swap_car('{}') failed: {}", input.car_media, err);
-      g_audio.current_car = input.car_media;
+    {
+      std::lock_guard blk(g_audio.bank_mutex);
+      g_audio.pending_car = input.car_media;
+      g_audio.pending_idle_rpm = idle;
+      g_audio.pending_redline_rpm = red;
+      g_audio.pending_has_turbo = input.has_turbo ? 1u : 0u;
+      g_audio.pending_has_sc = input.has_supercharger ? 1u : 0u;
+      g_audio.has_pending_car = true;
     }
+    g_audio.bank_cv.notify_one();
   }
 
   if (g_audio.api.push_vehicle_frame) {

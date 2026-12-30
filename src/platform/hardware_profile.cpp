@@ -109,17 +109,19 @@ HardwarePreset RecommendHardwarePreset(const HardwareGpuInfo& gpu) {
   const bool ultra = gpu.is_discrete && (gpu.vram_bytes == 0u || gpu.vram_bytes >= (10ull << 30));
   p.tier = ultra ? HardwareTier::kDesktopUltra : HardwareTier::kDesktopHigh;
   p.tier_id = ultra ? "desktop_ultra" : "desktop_high";
-  p.tier_label = ultra ? "DESKTOP ULTRA (4K RETAIL PURE)" : "DESKTOP HIGH";
+  p.tier_label = ultra ? "DESKTOP ULTRA (4K RETAIL PURE)" : "DESKTOP HIGH (RETAIL PURE)";
   p.settings = {
       {"crimson_native_renderer", "\"native\""},
-      {"crimson_native_renderer_bypass_stage", "4"},
-      {"crimson_native_renderer_quality", ultra ? "4" : "3"},
-      {"crimson_native_renderer_msaa", ultra ? "4" : "2"},
+      {"crimson_native_renderer_bypass_stage", "5"},
+      {"crimson_native_renderer_quality", "4"},
+      {"crimson_native_renderer_msaa", "2"},
       {"crimson_native_renderer_shadow_size", "2048"},
       {"crimson_native_renderer_shadow_cascades", "3"},
-      {"crimson_native_anisotropy", "16.0"},
+      {"crimson_native_anisotropy", "8.0"},
       {"crimson_native_render_scale_pct", "100"},
       {"host_present_fps_limit", "0"},
+      {"vsync", "false"},
+      {"crimson_guest_native_scene_cull", "true"},
       {"crimson_native_audio", "true"},
       {"crimson_guest_native_fmod_output", "true"},
       {"crimson_guest_native_audio_update", "true"},

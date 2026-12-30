@@ -6,6 +6,8 @@
 #include <cstdio>
 
 #include "native_renderer/forzatech_bridge/bridge_view_policy.h"
+#include "native_renderer/forzatech_bridge/fm4_auth_lighting.h"
+#include "platform/graphics_probe.h"
 
 namespace {
 
@@ -76,12 +78,69 @@ void Test2dUi4RoutingAndHudDiffModes() {
   CHECK(!ComputeSkipHudComposite(5u, false, true, false, true));  // Negative control: lockstep
 }
 
+void TestStage5SceneCullAndRetailPureOverridePolicy() {
+  using namespace crimson::native_renderer::forzatech_bridge;
+
+  // Positive control: Stage 5 Zero-Xenos + ready + scene_cull=true + compare=0 + no dual cap
+  CHECK(ShouldElideStage5SceneCull(true, true, true, 0u, false));
+
+  // Negative controls: every safety condition MUST disable scene_cull elision!
+  CHECK(!ShouldElideStage5SceneCull(false, true, true, 0u, false));  // Stage 4
+  CHECK(!ShouldElideStage5SceneCull(true, false, true, 0u, false));  // renderer not ready
+  CHECK(!ShouldElideStage5SceneCull(true, true, false, 0u, false));  // scene_cull=false
+  CHECK(!ShouldElideStage5SceneCull(true, true, true, 3u, false));   // compare=3 lockstep
+  CHECK(!ShouldElideStage5SceneCull(true, true, true, 5u, false));   // compare=5 UI4 oracle
+  CHECK(!ShouldElideStage5SceneCull(true, true, true, 0u, true));    // F12 dual capture
+
+  // Retail Pure (preset 4) MUST NOT force apply_overrides=1 when no granular overrides are set!
+  CHECK(!ShouldApplyGraphicsOverrides(4u, false));
+  CHECK(!ShouldApplyGraphicsOverrides(3u, false));
+  // Negative controls: Custom (5) OR explicit granular override -> apply_overrides=1!
+  CHECK(ShouldApplyGraphicsOverrides(5u, false));
+  CHECK(ShouldApplyGraphicsOverrides(4u, true));
+}
+
+void TestAuthLightingRefreshForStage5SceneCull() {
+  using namespace crimson::native_renderer::forzatech_bridge;
+
+  Fm4AuthLightingStore store{};
+  Fm4ObservedAuthLighting sample{};
+  sample.state.valid = 1u;
+  sample.state.sun_dir[1] = 1.0f;
+  sample.tod_index = 2u;
+  CHECK(store.Publish(sample, /*track_gen=*/7u, /*vdswap_seq=*/100u));
+
+  // Same (track_gen, tod_index) refreshes vdswap_seq across 200 frames -> stays fresh!
+  CHECK(store.RefreshIfSameGenAndTod(7u, 2u, 300u));
+  Fm4ObservedAuthLighting out{};
+  CHECK(store.QueryFresh(7u, 301u, 8u, out));
+
+  // Negative controls: track_gen change OR tod_index change MUST return false so full pass runs!
+  CHECK(!store.RefreshIfSameGenAndTod(8u, 2u, 302u));
+  CHECK(!store.RefreshIfSameGenAndTod(7u, 3u, 302u));
+}
+
+void TestPrimaryGpuProbeSanity() {
+  const auto gpu = crimson::platform::QueryPrimaryGpuInfo();
+#if defined(_WIN32)
+  // On Windows desktop hosts with a hardware GPU, DXGI probe must return a non-empty name
+  // and dedicated VRAM in < 5 ms without creating a second VkInstance.
+  CHECK(!gpu.name.empty());
+  CHECK(gpu.vram_bytes > 0u);
+#else
+  (void)gpu;
+#endif
+}
+
 }  // namespace
 
 int main() {
   TestStage5ZeroXenosPolicyAndNegativeControls();
   TestStage5ClearsAllReadbackExemptions();
   Test2dUi4RoutingAndHudDiffModes();
+  TestStage5SceneCullAndRetailPureOverridePolicy();
+  TestAuthLightingRefreshForStage5SceneCull();
+  TestPrimaryGpuProbeSanity();
   if (g_failures > 0) {
     std::fprintf(stderr, "fm4_zero_xenos_tests: %d failure(s)\n", g_failures);
     return 1;

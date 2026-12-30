@@ -251,3 +251,22 @@ wheel_ffb_setup = { address = "0x828D2D30", confidence = "confirmed", source = "
 wheel_ffb_init = { address = "0x828CE0C8", confidence = "confirmed", source = "generated TU4 PPC (Wheel FFB actuator init)" }
 steering_wheel_filter_vtbl = { address = "0x8205A030", confidence = "confirmed", source = "default_tu4.bin (CSteeringWheelFilter vtable; [8]=0x826D0C00 Update bypassed in direct-drive raw mode)" }
 raw_steering_input = { address = "0x82CAFBE0", confidence = "confirmed", source = "generated TU4 PPC (linear raw steering and pedal read path)" }
+
+# Slice R4: Verified TU4 Stage 5 Zero-Xenos scene_cull 3D submission hooks
+[symbols.scene_cull_r4]
+track_render_primary = { address = "0x823147E8", confidence = "confirmed", source = "generated TU4 PPC (CTrackPresentation::Render primary main-view, 3,610 lines, 0 direct callers, 3 vtables; Stage 5 elides body after M2 auth lighting published for (track_gen, tod_idx))" }
+track_render_alt_wrapper = { address = "0x8295F0A8", confidence = "confirmed", source = "generated TU4 PPC (CTrackPresentation::Render alt virtual wrapper, 274 lines, 0 direct callers -> calls 0x8295E448)" }
+track_render_alt = { address = "0x8295E448", confidence = "confirmed", source = "generated TU4 PPC (CTrackPresentation::Render alt/vtable 0x822804C0, 497 lines)" }
+car_render_virtual = { address = "0x82340F78", confidence = "confirmed", source = "generated TU4 PPC (CCarPresentation_Unified::Render, 330 lines, 0 direct callers, returns bool -> calls 0x82334DB0 -> 0x828FF098 -> 0x828EED98 -> 0x828EE7F0; leaves 0x823779A8/0x8294EE10/0x828463E0/CDigitalGauge intact)" }
+car_render_inner = { address = "0x82334DB0", confidence = "confirmed", source = "generated TU4 PPC (car 3D submission body, 1,471 lines, 1 direct caller 0x82340F78 -> calls 0x828FF098)" }
+car_submit_wrapper = { address = "0x828FF098", confidence = "confirmed", source = "generated TU4 PPC (car 3D mesh submit wrapper, 83 lines -> calls 0x828EED98)" }
+car_submit_mesh = { address = "0x828EED98", confidence = "confirmed", source = "generated TU4 PPC (car 3D mesh/const submit, 532 lines -> calls 0x828EE7F0)" }
+car_submit_submesh = { address = "0x828EE7F0", confidence = "confirmed", source = "generated TU4 PPC (car 3D submesh submit, 74 lines)" }
+mirror_windshield_dispatch = { address = "0x828DE588", confidence = "confirmed", source = "generated TU4 PPC (mirror+windshield pass dispatcher, 56 lines, 0 direct callers; stores *(self+7656)=r4, calls 0x828DC0D0 + 0x828DBFE8, then 0x828D99F0 + 0x828D9D10)" }
+mirror_rt_reset = { address = "0x828DC0D0", confidence = "confirmed", source = "generated TU4 PPC (resets 4 mirror/windshield RT slots at self+7052, 51 lines; preserved under Stage 5 scene_cull)" }
+mirror_com_release = { address = "0x828DBFE8", confidence = "confirmed", source = "generated TU4 PPC (releases mirror/windshield COM refs at self+7408/+7412, 137 lines; preserved under Stage 5 scene_cull)" }
+mirror_render_pass = { address = "0x828D99F0", confidence = "confirmed", source = "generated TU4 PPC (rearview mirror 384x128 3D pass, 463 lines, 1,046 draws; elided in Stage 5 scene_cull)" }
+windshield_render_pass = { address = "0x828D9D10", confidence = "confirmed", source = "generated TU4 PPC (windshield 640x360 reflection pass, 260 lines; elided in Stage 5 scene_cull)" }
+particle_render_virtual = { address = "0x8236A7B0", confidence = "confirmed", source = "generated TU4 PPC (CParticlePresentation_Unified::Render, 4,136 lines, 0 direct callers, 2 vtables 0x82002810/0x82257408; elided in Stage 5 scene_cull after touching vfx_registry)" }
+raceline_render_wrapper = { address = "0x822B71E0", confidence = "confirmed", source = "generated TU4 PPC (CRaceLineRenderData::Render virtual wrapper, 150 lines, 0 direct callers -> calls 0x822F19A0)" }
+raceline_render_ribbon = { address = "0x822F19A0", confidence = "confirmed", source = "generated TU4 PPC (CRaceLineRenderData::Render ribbon submit, 2,429 lines; elided in Stage 5 scene_cull)" }

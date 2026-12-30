@@ -7,9 +7,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <dxgi.h>
 #include <windows.h>
 #endif
 
+#include <string>
 #include <vector>
 
 namespace crimson::platform {
@@ -57,6 +59,56 @@ using PFN_vkGetPhysicalDeviceProperties = void(__stdcall*)(VkPhysicalDevice,
 using PFN_vkGetInstanceProcAddr = void*(__stdcall*)(VkInstance, const char*);
 
 }  // namespace
+
+PrimaryGpuProbe QueryPrimaryGpuInfo() {
+  PrimaryGpuProbe best{};
+  HMODULE dxgi = LoadLibraryW(L"dxgi.dll");
+  if (!dxgi) return best;
+  using PFN_CreateDXGIFactory1 = HRESULT(WINAPI*)(REFIID, void**);
+  auto create_factory = reinterpret_cast<PFN_CreateDXGIFactory1>(
+      GetProcAddress(dxgi, "CreateDXGIFactory1"));
+  if (create_factory) {
+    IDXGIFactory1* factory = nullptr;
+    if (SUCCEEDED(create_factory(__uuidof(IDXGIFactory1),
+                                 reinterpret_cast<void**>(&factory))) &&
+        factory) {
+      for (UINT i = 0; ; ++i) {
+        IDXGIAdapter1* adapter = nullptr;
+        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND || !adapter) {
+          break;
+        }
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(adapter->GetDesc1(&desc))) {
+          const bool is_sw = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u;
+          if (!is_sw) {
+            const uint64_t vram = static_cast<uint64_t>(desc.DedicatedVideoMemory);
+            const bool better = best.name.empty() || vram > best.vram_bytes;
+            if (better) {
+              int needed = WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, nullptr, 0,
+                                               nullptr, nullptr);
+              std::string utf8;
+              if (needed > 1) {
+                utf8.resize(static_cast<size_t>(needed - 1));
+                WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, utf8.data(), needed,
+                                    nullptr, nullptr);
+              }
+              best.name = std::move(utf8);
+              best.vram_bytes = vram;
+              best.vendor_id = desc.VendorId;
+              best.device_id = desc.DeviceId;
+              best.discrete = (vram >= (1ull << 30)) || (desc.VendorId == 0x10DEu) ||
+                              (desc.VendorId == 0x1002u);
+            }
+          }
+        }
+        adapter->Release();
+      }
+      factory->Release();
+    }
+  }
+  FreeLibrary(dxgi);
+  return best;
+}
 
 uint32_t BestVulkanDeviceApiVersion() {
   HMODULE loader = LoadLibraryW(L"vulkan-1.dll");
@@ -116,6 +168,8 @@ bool HasDirect3D11FeatureLevel11() {
 }
 
 #else
+
+PrimaryGpuProbe QueryPrimaryGpuInfo() { return {}; }
 
 uint32_t BestVulkanDeviceApiVersion() { return 0; }
 bool HasDirect3D11FeatureLevel11() { return false; }
